@@ -1,7 +1,7 @@
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type MarkdownTheme, type TUI } from "@earendil-works/pi-tui";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { formatStatuslineTelemetry, slateTheme } from "../src/appearance.ts";
+import { formatStatuslineRows, slateTheme } from "../src/appearance.ts";
 import { ThinkingTranscript } from "../src/thinking.ts";
 import { resolveToolRenderer } from "../src/tools.ts";
 import { context, testTheme } from "./fixtures.ts";
@@ -51,10 +51,12 @@ measure("Streaming preview update - flat string (38 cols)", 2000, (index) => {
 
 const darkTheme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 measure("Statusline telemetry shrink (60 cols)", 20_000, (index) =>
-	formatStatuslineTelemetry({
+	formatStatuslineRows({
 		location: { directory: "~/Projects/pi-slate-ui", branch: "main", diff: `+${index % 9} −1` },
 		model: "Claude Opus · anthropic (high)",
+		thinking: "high",
 		usage: { tokens: 8000 + (index % 500), contextWindow: 16400, percent: 50 },
+		tokenStats: { input: 1200 + (index % 100), output: 340, cacheRead: 600, cacheWrite: 0, cost: 0.015, cacheHitRate: 33 },
 	}, 60, darkTheme),
 );
 

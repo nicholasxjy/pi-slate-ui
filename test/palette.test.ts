@@ -4,7 +4,17 @@ import { test } from "node:test";
 import { AssistantMessageComponent, BashExecutionComponent, type ContextUsage, type ExtensionAPI, type ExtensionContext, type KeybindingsManager, type ReadonlyFooterDataProvider, Theme } from "@earendil-works/pi-coding-agent";
 import { SlateEditor } from "../src/editor.ts";
 import { SessionHeader } from "../src/header.ts";
-import { footer, formatContextGauge, formatStatuslineTelemetry, resolveThemeAlias, slateTheme } from "../src/appearance.ts";
+import {
+	footer,
+	formatContextGauge,
+	formatStatuslineBottomRow,
+	formatStatuslineRows,
+	formatStatuslineTopRow,
+	ICON_BRANCH,
+	ICON_FOLDER,
+	resolveThemeAlias,
+	slateTheme,
+} from "../src/appearance.ts";
 import slateUI from "../src/index.ts";
 import { fgAnsiFor, hasBg, paintBgPreservingResets } from "../src/palette.ts";
 import { ThinkingTranscript } from "../src/thinking.ts";
@@ -61,72 +71,122 @@ test("palette helpers operate purely on Pi Theme tokens", () => {
 	assert.ok(!fgAnsiFor(darkTheme, "dim").endsWith("\x1b[2m"));
 });
 
-test("formatContextGauge and formatStatuslineTelemetry degrade cleanly from 120 down to 38 cols", () => {
+test("formatContextGauge and formatStatuslineRows degrade cleanly from 120 down to 24 cols", () => {
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 	assert.deepEqual(formatContextGauge({ tokens: 68_000, contextWindow: 200_000, percent: 34 }, "full"), {
-		text: "34% ▓▓░░░░ 68k/200k",
-		tone: "muted",
+		text: "████████ 34%",
+		percentText: "34%",
+		bar: { filled: 3, total: 8 },
+		tone: "accent",
 	});
 	assert.deepEqual(formatContextGauge({ tokens: 160_000, contextWindow: 200_000, percent: 80 }, "compact"), {
-		text: "80% ▓▓░",
+		text: "████ 80%",
+		percentText: "80%",
+		bar: { filled: 3, total: 4 },
 		tone: "warning",
 	});
 	assert.deepEqual(formatContextGauge({ tokens: 184_000, contextWindow: 200_000, percent: 92 }, "minimal"), {
 		text: "92%",
+		percentText: "92%",
 		tone: "error",
 	});
 	assert.deepEqual(formatContextGauge({ tokens: null, contextWindow: 200_000, percent: null }, "full"), {
-		text: "— ░░░░░░ —/200k",
+		text: "████████ —",
+		percentText: "—",
+		bar: { filled: 0, total: 8 },
 		tone: "muted",
 	});
 
 	const usage: ContextUsage = { tokens: 68_000, contextWindow: 200_000, percent: 34 };
 	const location = { directory: "~/Projects/pi-slate-ui", branch: "main", diff: "+42 −28" };
+	const tokenStats = { input: 1200, output: 340, cacheRead: 800, cacheWrite: 0, cost: 0.012, cacheHitRate: 40 };
 	for (const width of [120, 100, 80, 60, 38, 24]) {
-		const row = formatStatuslineTelemetry({ location, model: "Claude Sonnet · anthropic (high)", usage, welcome: false }, width, theme);
-		assert.ok(visibleWidth(row) <= width, `overflow at ${width}: ${stripTerminalSequences(row)}`);
-		const plain = stripTerminalSequences(row);
-		assert.ok(plain.includes("34%"), `context missing at ${width}: ${plain}`);
-		if (width >= 100) assert.ok(plain.includes("~/Projects/pi-slate-ui") && plain.includes("main +42 −28"), plain);
-		if (width === 38) assert.ok(plain.includes("Claude Sonnet"), plain);
+		const [row1, row2] = formatStatuslineRows({
+			location,
+			model: "Orchestrator (Neon) · anthropic (high)",
+			thinking: "default",
+			usage,
+			tokenStats,
+			welcome: true,
+		}, width, theme);
+		assert.ok(visibleWidth(row1) <= width, `row1 overflow at ${width}: ${stripTerminalSequences(row1)}`);
+		assert.ok(visibleWidth(row2) <= width, `row2 overflow at ${width}: ${stripTerminalSequences(row2)}`);
+		assert.ok(!/\x1b\[4\d/.test(row2), `row2 must not paint background ANSI: ${JSON.stringify(row2)}`);
+
+		const plain1 = stripTerminalSequences(row1);
+		const plain2 = stripTerminalSequences(row2);
+		assert.ok(plain2.includes("Orchestrator (Neon)"), `parenthesized model clipped at ${width}: ${plain2}`);
+		if (width >= 38) {
+			assert.ok(plain2.includes("34%"), `context missing at ${width}: ${plain2}`);
+		}
+		if (width >= 100) {
+			assert.ok(plain1.includes(`${ICON_FOLDER} ~/Projects/pi-slate-ui`) && plain1.includes(`${ICON_BRANCH} main +42 −28`), plain1);
+			assert.ok(plain1.includes("Pi "), plain1);
+			assert.ok(plain2.includes("default") && plain2.includes("████████ 34%") && plain2.includes("In:1.2k") && plain2.includes("Out:340"), plain2);
+			assert.ok(plain2.includes("R:800") && plain2.includes("CH:40%") && plain2.includes("$0.012"), plain2);
+		}
+		if (width === 38) {
+			assert.ok(plain1.includes(`${ICON_BRANCH} main`), plain1);
+		}
 	}
+
+	const boldHeading = theme.style("Orchestrator (Neon)", { fg: "mdHeading", bold: true });
+	const styledRow2 = formatStatuslineBottomRow({
+		location,
+		model: "Orchestrator (Neon) · custom",
+		modelName: "Orchestrator (Neon)",
+		thinking: "default",
+		usage: { tokens: 0, contextWindow: 200_000, percent: 0 },
+		tokenStats: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+	}, 100, theme);
+	assert.ok(styledRow2.includes(boldHeading), "model name must use bold mdHeading");
+	assert.ok(styledRow2.includes(theme.fg("syntaxKeyword", "default")), "thinking level must use syntaxKeyword");
+	assert.ok(styledRow2.includes(theme.fg("scrollbarTrack", "████████")), "0% bar uses foreground scrollbarTrack");
+	assert.ok(styledRow2.includes(theme.fg("accent", "In:0")), "In counter uses accent");
+	assert.ok(styledRow2.includes(theme.fg("muted", "Out:0")), "Out counter uses muted");
+
+	const topCompact = formatStatuslineTopRow({ location, model: "m" }, 28, theme);
+	assert.ok(stripTerminalSequences(topCompact).includes(`${ICON_BRANCH} main*`), topCompact);
 });
 
-test("footer renders adaptive 2-row statusline at normal height and collapses to 1 row when height < 18", () => {
+test("footer renders 2-row image-style statusline at normal height and collapses to row 2 when height < 18 or completing", () => {
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 	const footerData = { getExtensionStatuses: () => new Map<string, string>() } as unknown as ReadonlyFooterDataProvider;
 	const terminal = { rows: 40 };
 	const tui = { mode: "fullscreen", terminal } as unknown as TUI;
-	let hasDraft = false;
+	let completing = false;
 	const f = footer(tui, theme, footerData, {
 		keys: () => ({
-			getKeys: (id: string) => [id === "tui.input.submit" ? "enter" : id === "tui.input.newLine" ? "shift+enter" : id === "app.thinking.toggle" ? "ctrl+t" : "ctrl+o"],
+			getKeys: () => ["ctrl+o"],
 		} as unknown as KeybindingsManager),
 		welcome: () => false,
-		working: () => false,
-		completing: () => false,
-		hasDraft: () => hasDraft,
+		completing: () => completing,
 		location: () => ({ directory: "~/repo", branch: "main", diff: "+1 −0" }),
 		usage: () => ({ tokens: 10_000, contextWindow: 100_000, percent: 10 }),
 		model: () => "Slate · provider",
+		modelName: () => "Slate",
+		thinking: () => "default",
+		tokenStats: () => ({ input: 1200, output: 340, cacheRead: 500, cacheWrite: 0, cost: 0.0042, cacheHitRate: 25 }),
 		syncPalette() {},
 	});
 
-	const idleRows = f.render(100);
-	assert.equal(idleRows.length, 2);
-	const idlePlain = idleRows.map(stripTerminalSequences);
-	assert.ok(idlePlain[0].includes("~/repo") && idlePlain[0].includes("main +1 −0") && idlePlain[0].includes("10%"));
-	assert.ok(!idlePlain[1].includes("send") && idlePlain[1].includes("Ctrl+O tools") && idlePlain[1].includes("/ui-theme theme"));
+	const normalRows = f.render(100);
+	assert.equal(normalRows.length, 2);
+	const normalPlain = normalRows.map(stripTerminalSequences);
+	assert.ok(normalPlain[0].includes(`${ICON_FOLDER} ~/repo`) && normalPlain[0].includes(`${ICON_BRANCH} main +1 −0`), normalPlain[0]);
+	assert.ok(normalPlain[1].includes("Slate") && normalPlain[1].includes("default") && normalPlain[1].includes("10%"), normalPlain[1]);
+	assert.ok(normalPlain[1].includes("In:1.2k") && normalPlain[1].includes("Out:340") && normalPlain[1].includes("$0.0042"), normalPlain[1]);
 
-	hasDraft = true;
-	const draftRows = f.render(100);
-	assert.equal(draftRows.length, 2);
-	assert.ok(stripTerminalSequences(draftRows[1]).includes("Enter send") && stripTerminalSequences(draftRows[1]).includes("Shift+Enter newline"));
+	completing = true;
+	const completingRows = f.render(100);
+	assert.equal(completingRows.length, 1);
+	assert.ok(stripTerminalSequences(completingRows[0]).includes("Slate"));
 
+	completing = false;
 	terminal.rows = 14;
 	const compactRows = f.render(100);
 	assert.equal(compactRows.length, 1);
-	assert.ok(stripTerminalSequences(compactRows[0]).includes("Slate · provider"));
+	assert.ok(stripTerminalSequences(compactRows[0]).includes("Slate"));
 });
 
 test("custom third-party theme falls back cleanly to host theme tokens without leaking Slate hex colors", () => {
@@ -240,6 +300,20 @@ test("custom third-party theme falls back cleanly to host theme tokens without l
 			resolveToolRenderer("grep", () => undefined, () => true).renderCall!({ pattern: "alpha", path: "." }, custom, ctx).render(80),
 		].flat();
 
+		const footerData = { getExtensionStatuses: () => new Map<string, string>() } as unknown as ReadonlyFooterDataProvider;
+		const customFooter = footer(tui, custom, footerData, {
+			keys: () => keys,
+			welcome: () => true,
+			completing: () => false,
+			location: () => ({ directory: "~/repo", branch: "main", diff: "+1 −0" }),
+			usage: () => ({ tokens: 5000, contextWindow: 100_000, percent: 5 }),
+			model: () => "Custom · Host",
+			modelName: () => "Custom",
+			thinking: () => "default",
+			tokenStats: () => ({ input: 100, output: 50, cacheRead: 25, cacheWrite: 0, cost: 0.001, cacheHitRate: 20 }),
+			syncPalette() {},
+		});
+
 		const allLines = [
 			...header.render(90),
 			...editor.render(90),
@@ -247,6 +321,7 @@ test("custom third-party theme falls back cleanly to host theme tokens without l
 			...asst.render(90),
 			...bashComp.render(90),
 			...toolLines,
+			...customFooter.render(90),
 		];
 		for (const line of allLines) {
 			assert.ok(visibleWidth(line) <= 90, `overflow in fallback: ${JSON.stringify(stripTerminalSequences(line))}`);
@@ -413,17 +488,20 @@ test("/ui-theme switches between dark, light, and system without wrapping termin
 	}
 });
 
-test("formatStatuslineTelemetry preserves exact width bounds across all breakpoints", () => {
+test("formatStatuslineRows preserves exact width bounds across all breakpoints", () => {
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 	const input = {
 		location: { directory: "~/Projects/very-long-workspace-folder", branch: "feature/slate-ui", diff: "+14 −3" },
 		model: "Claude Opus 4 · anthropic (xhigh)",
+		thinking: "xhigh",
 		usage: { tokens: 12000, contextWindow: 16400, percent: 73 },
+		tokenStats: { input: 4200, output: 1100, cacheRead: 1800, cacheWrite: 200, cost: 0.042, cacheHitRate: 30 },
 		statuses: "MCP ready",
 		welcome: true,
 	};
 	for (const width of [120, 100, 80, 70, 60, 38, 24]) {
-		const row = formatStatuslineTelemetry(input, width, theme);
-		assert.ok(visibleWidth(row) <= width, `width=${width} overflow: ${stripTerminalSequences(row)}`);
+		const [row1, row2] = formatStatuslineRows(input, width, theme);
+		assert.ok(visibleWidth(row1) <= width, `row1 width=${width} overflow: ${stripTerminalSequences(row1)}`);
+		assert.ok(visibleWidth(row2) <= width, `row2 width=${width} overflow: ${stripTerminalSequences(row2)}`);
 	}
 });

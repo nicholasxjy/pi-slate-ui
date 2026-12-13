@@ -180,8 +180,10 @@ def verify_live_pty_invariants(pi_bin: str):
             bottom_text = "\n".join(cur_lines[-2:])
             assert "PTY Model" in bottom_text, f"Model missing from statusline at {cols}x{rows}:\n{bottom_text}"
             if rows < 18:
-                # At 14 rows, hints row collapses so editor (3) + statusline (1) <= 4 rows
-                assert "Ctrl+O tools" not in cur_lines[-1], f"14-row viewport should collapse hints row: {cur_lines[-2:]}"
+                # At 14 rows, Row 1 collapses so editor bottom hairline sits directly above Row 2
+                assert "────" in cur_lines[-2] and "PTY Model" in cur_lines[-1], (
+                    f"14-row viewport should collapse Row 1 and show model on bottom row: {cur_lines[-3:]}"
+                )
 
         # Switch to Light theme and verify Tier 1 / Tier 3 colors live
         p.resize(100, 40)

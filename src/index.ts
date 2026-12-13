@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
-import { footer, resolveThemeAlias, slateTheme, themeNames, workspacePath } from "./appearance.ts";
+import { footer, resolveThemeAlias, type SessionTokenStats, slateTheme, themeNames, workspacePath } from "./appearance.ts";
 import { SlateEditor } from "./editor.ts";
 import { watchGitDiff } from "./git-diff.ts";
 import { SessionHeader } from "./header.ts";
@@ -56,6 +56,62 @@ export default function slateUI(pi: ExtensionAPI): void {
 	let transcript: ThinkingTranscript | undefined;
 	let gitDiff: ReturnType<typeof watchGitDiff> | undefined;
 	let branchUnsubscribe: (() => void) | undefined;
+	let cachedStats: {
+		sessionId: string;
+		leafId: string | null;
+		entryCount: number;
+		stats: SessionTokenStats;
+	} | undefined;
+
+	function addUsage(
+		totals: SessionTokenStats,
+		usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } | undefined,
+	): void {
+		if (!usage) return;
+		if (typeof usage.input === "number" && Number.isFinite(usage.input)) totals.input += usage.input;
+		if (typeof usage.output === "number" && Number.isFinite(usage.output)) totals.output += usage.output;
+		if (typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead)) totals.cacheRead += usage.cacheRead;
+		if (typeof usage.cacheWrite === "number" && Number.isFinite(usage.cacheWrite)) totals.cacheWrite += usage.cacheWrite;
+		const totalCost = usage.cost?.total;
+		if (typeof totalCost === "number" && Number.isFinite(totalCost)) totals.cost += totalCost;
+	}
+
+	function readSessionTokenStats(ctx: ExtensionContext): SessionTokenStats {
+		const sm = ctx.sessionManager;
+		const sessionId = sm.getSessionId();
+		const leafId = sm.getLeafId();
+		const entries = sm.getEntries();
+		const entryCount = entries.length;
+		if (
+			cachedStats &&
+			cachedStats.sessionId === sessionId &&
+			cachedStats.leafId === leafId &&
+			cachedStats.entryCount === entryCount
+		) {
+			return cachedStats.stats;
+		}
+		const stats: SessionTokenStats = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+		for (const entry of entries) {
+			if (entry.type === "usage") {
+				addUsage(stats, entry.usage);
+			} else if (entry.type === "message" && entry.message.role === "assistant") {
+				const usage = entry.message.usage;
+				addUsage(stats, usage);
+				if (usage) {
+					const promptTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+					if (promptTokens > 0 && Number.isFinite(promptTokens)) {
+						stats.cacheHitRate = ((usage.cacheRead ?? 0) / promptTokens) * 100;
+					}
+				}
+			} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
+				addUsage(stats, entry.message.usage);
+			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+				addUsage(stats, entry.usage);
+			}
+		}
+		cachedStats = { sessionId, leafId, entryCount, stats };
+		return stats;
+	}
 
 	function toolPhaseLabel(name: string): string {
 		switch (name) {
@@ -143,6 +199,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 	pi.on("session_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		disposeGitWatchers();
+		cachedStats = undefined;
 		const populated = hasTranscript(ctx);
 		const welcome = (event.reason === "startup" || event.reason === "new") && !populated;
 		started = undefined;
@@ -242,16 +299,13 @@ export default function slateUI(pi: ExtensionAPI): void {
 			const component = footer(instance, theme, data, {
 				keys: () => editorKeys,
 				welcome: () => header?.isWelcome ?? false,
-				working: () => started !== undefined,
 				completing: () => editor?.isShowingCommandMenu() ?? false,
-				hasDraft: () => {
-					const text = editor?.getText() ?? "";
-					const trimmed = text.trim();
-					return Boolean(text && trimmed !== "!" && trimmed !== "!!");
-				},
 				location: () => location,
 				usage: () => ctx.getContextUsage(),
 				model,
+				modelName: () => ctx.model ? singleLine(ctx.model.name || ctx.model.id) : "No model",
+				thinking: () => pi.getThinkingLevel(),
+				tokenStats: () => readSessionTokenStats(ctx),
 				syncPalette: restorePaletteAfterHostReload,
 			});
 			return {
@@ -296,7 +350,10 @@ export default function slateUI(pi: ExtensionAPI): void {
 		if (activeTools.delete(event.toolCallId)) syncLiveActivity(ctx);
 	});
 	pi.on("turn_end", (event, ctx) => {
-		if (ctx.mode === "tui" && event.message.role === "assistant") transcript?.save(event.message, event.messageEntryId);
+		if (ctx.mode === "tui" && event.message.role === "assistant") {
+			transcript?.save(event.message, event.messageEntryId);
+			tui?.requestRender();
+		}
 	});
 
 	pi.on("agent_start", (_event, ctx) => {
@@ -343,6 +400,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		editorKeys = undefined;
 		started = undefined;
 		activeTools.clear();
+		cachedStats = undefined;
 	});
 
 	pi.registerCommand("ui-theme", {

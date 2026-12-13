@@ -28,9 +28,6 @@ MODEL = "PTY Model · pty-fixture"
 REASONING_MODEL = "PTY Reasoning · pty-fixture (xhigh)"
 MODEL_OPTION = "pty-model [pty-fixture]"
 WELCOME_OPTIONS = ("Resume session", "Select model", "Changelog", "Quit")
-SHORTCUTS_DRAFT = ("Enter send", "Shift+Enter newline", "Ctrl+O tools", "Ctrl+T think")
-SHORTCUTS_IDLE = ("Ctrl+O tools", "Ctrl+T think", "/skills skills", "/ui-theme theme", "/hotkeys keys")
-HINT_SEPARATOR = "  ·  "
 COMMAND_ROW = re.compile(r"^\s*(?:(▸)\s+)?(/[\w-]+)(?:\s{2,}|$)")
 PROMPT = "PTY exercise 界中語"
 FINISHED = "PTY fixture finished"
@@ -282,15 +279,22 @@ def assert_statusline(term, screen, width=WIDE, *, expect_dir=True, expect_branc
     lines = screen.splitlines()
     bottom_idx = bounds[3]
     assert bottom_idx + 1 < len(lines), screen
-    telemetry = lines[bottom_idx + 1].strip()
-    assert "PTY Model" in telemetry or "PTY Reasoning" in telemetry or "pty-model" in telemetry, (telemetry, screen)
-    if expect_dir:
-        workspace = term.workspace.name
-        assert workspace in telemetry, (workspace, telemetry, screen)
-    if expect_branch:
-        assert expect_branch in telemetry, (expect_branch, telemetry, screen)
-    if expect_welcome:
-        assert "Pi " in telemetry, (telemetry, screen)
+    if bottom_idx + 2 < len(lines):
+        row1 = lines[bottom_idx + 1].strip()
+        row2 = lines[bottom_idx + 2].strip()
+        if expect_dir:
+            workspace = term.workspace.name
+            assert workspace in row1, (workspace, row1, screen)
+        if expect_branch:
+            assert expect_branch in row1, (expect_branch, row1, screen)
+        if expect_welcome:
+            assert "Pi " in row1, (row1, screen)
+    else:
+        row2 = lines[bottom_idx + 1].strip()
+    assert "PTY Model" in row2 or "PTY Reasoning" in row2 or "pty-model" in row2, (row2, screen)
+    assert "%" in row2, (row2, screen)
+    if width >= 60:
+        assert "In:" in row2 and "Out:" in row2, (row2, screen)
 
 
 def verify_welcome(term):
@@ -330,11 +334,13 @@ def verify_welcome(term):
         assert menu == list(range(menu[0], menu[0] + len(WELCOME_OPTIONS))), screen
 
     term.resize(NARROW, 8)
-    short_screen = term.wait("overly short welcome leaves the input available and collapses hints", lambda screen: (
+    short_screen = term.wait("overly short welcome leaves the input available and collapses Row 1", lambda screen: (
         len(screen.splitlines()) == 8 and empty_composer(screen, NARROW)
         and not welcome_rows(screen) and "Shortcuts" not in screen
     ))
-    assert "Ctrl+O tools" not in short_screen.splitlines()[-1], short_screen
+    short_bounds = composer_bounds(short_screen, NARROW)
+    assert short_bounds and short_bounds[3] == len(short_screen.splitlines()) - 2, short_screen
+    assert "PTY Model" in short_screen.splitlines()[-1], short_screen
     term.resize(WIDE)
     wait_for_welcome(term)
     term.type("x")
@@ -342,20 +348,19 @@ def verify_welcome(term):
         has_prompt(screen, WIDE, "x") and not welcome_rows(screen)
     ))
     assert_statusline(term, screen, WIDE)
-    assert_footer_shortcuts(screen, WIDE, SHORTCUTS_DRAFT)
     term.key("C-u")
     screen = term.wait("clearing the draft stays in the session", lambda screen: empty_composer(screen, WIDE))
     assert not welcome_rows(screen), screen
-    assert_footer_shortcuts(screen, WIDE, SHORTCUTS_IDLE)
+    assert_statusline(term, screen, WIDE)
     term.resize(60)
     screen = term.wait("60-column session composer", lambda screen: empty_composer(screen, 60))
-    assert_footer_shortcuts(screen, 60, SHORTCUTS_IDLE[:3])
+    assert_statusline(term, screen, 60)
     term.type("a")
-    screen = term.wait("60-column draft restores send shortcut", lambda screen: has_prompt(screen, 60, "a"))
-    assert_footer_shortcuts(screen, 60, SHORTCUTS_DRAFT[:3])
+    screen = term.wait("60-column draft keeps statusline", lambda screen: has_prompt(screen, 60, "a"))
+    assert_statusline(term, screen, 60)
     term.key("C-u")
     term.resize(WIDE)
-    term.wait("wide session composer after shortcut clipping", lambda screen: empty_composer(screen, WIDE))
+    term.wait("wide session composer after narrow resize", lambda screen: empty_composer(screen, WIDE))
     print("PASS welcome layout, keyboard and mouse actions, and first-character dismissal")
 
 
@@ -482,15 +487,6 @@ def verify_sticky_and_statusline(term):
     print("PASS sticky prompt and adaptive statusline through streaming, wheel scrolling, narrow resize, sticky click and /new", flush=True)
 
 
-def assert_footer_shortcuts(screen, width, shortcuts):
-    lines = screen.splitlines()
-    bounds = composer_bounds(screen, width)
-    assert bounds, screen
-    after_frame = lines[bounds[3] + 1:]
-    content = [line.strip() for line in after_frame if line.strip()]
-    assert len(content) >= 2 and content[1] == HINT_SEPARATOR.join(shortcuts), (content, screen)
-
-
 def selected_command(screen, command):
     return any(
         match[1] and match[2] == command
@@ -544,7 +540,7 @@ def verify(term):
 
     term.resize(NARROW)
     screen = term.wait("38-column prompt frame", lambda screen: composer(screen, NARROW))
-    assert_footer_shortcuts(screen, NARROW, SHORTCUTS_IDLE[:2])
+    assert_statusline(term, screen, NARROW, expect_dir=False)
     term.type("PTY exercise 界語")
     term.wait("CJK input at 38 columns", lambda screen: has_prompt(screen, NARROW, "PTY exercise 界語"))
     term.key("Left")
@@ -647,7 +643,7 @@ def verify(term):
     assert "pty-bash-output" not in screen and "pty-code-output" not in screen, screen
     screen = term.wait("restored turn duration", lambda screen: "Worked for" in screen)
     assert not welcome_rows(screen), screen
-    assert_footer_shortcuts(screen, WIDE, SHORTCUTS_IDLE)
+    assert_statusline(term, screen, WIDE)
     print("PASS /new restores welcome and /resume restores the transcript")
 
 
@@ -738,10 +734,10 @@ def verify_palette(term):
     )
     term.type("/reload")
     term.key("Enter")
-    screen = term.wait("reload completed with dark palette and updated shortcut hint", lambda screen: (
-        "Reloaded keybindings" in screen and "Ctrl+E tools" in screen and dark in term.screen(styled=True)
+    screen = term.wait("reload completed with dark palette", lambda screen: (
+        "Reloaded keybindings" in screen and dark in term.screen(styled=True)
     ))
-    assert_footer_shortcuts(screen, WIDE, ("Ctrl+E tools", "Ctrl+T think", "/skills skills", "/ui-theme theme", "/hotkeys keys"))
+    assert_statusline(term, screen, WIDE)
     term.key("C-e")
     screen = term.wait("Ctrl+E expands the restored tools", lambda screen: (
         SCRIPT_DETAIL in screen and f"▎ {PROMPT}" in screen
@@ -1207,7 +1203,7 @@ def verify_reasoning(term):
     term.resize(WIDE, height)
     screen = wait_for_welcome(term)
     bounds = composer_bounds(screen, WIDE)
-    assert bounds and REASONING_MODEL in screen.splitlines()[bounds[3] + 1], screen
+    assert bounds and "PTY Reasoning | xhigh" in screen.splitlines()[bounds[3] + 2], screen
     wide_preview = stream_thinking_preview(term)
 
     assert_backgrounds(term.screen(styled=True), {LIVE_THOUGHT: None, "reasoning-tail": None})
@@ -1433,7 +1429,7 @@ def verify_regular_reasoning(term):
 
 
 def verify_regular(term):
-    def minimal_prompt(screen, text="", usage="0% ░░░"):
+    def minimal_prompt(screen, text="", usage="████ 0%"):
         lines = [line.strip() for line in screen.splitlines() if line.strip()]
         return (
             len(lines) >= 2 and lines[-2] == f"❯ {text}".rstrip()
@@ -1448,7 +1444,7 @@ def verify_regular(term):
     screen = term.wait("inline command hint below the regular prompt", lambda s: (
         "↑/↓ navigate · enter confirm · esc cancel" in s and re.search(r"(?m)^▸ /model\s+", s)
     ))
-    assert "/ui-theme · /skills · /hotkeys" in screen and f"{MODEL} · 0% ░░░" not in screen, screen
+    assert "/ui-theme · /skills · /hotkeys" in screen and f"{MODEL} · ████ 0%" not in screen, screen
     term.key("Escape")
     term.wait("Escape restores just the typed prefix", lambda s: minimal_prompt(s, "/mod"))
     term.key("C-u")
@@ -1456,7 +1452,7 @@ def verify_regular(term):
     term.wait("regular-mode prompt retains the CJK draft", lambda screen: minimal_prompt(screen, PROMPT))
     term.key("Enter")
     screen = term.wait("regular-mode folded tool headers and updated context usage in the footer", lambda screen: (
-        FINISHED in screen and minimal_prompt(screen, usage="0% ░░░")
+        FINISHED in screen and minimal_prompt(screen, usage="████ 0%")
         and "Code Mode · Read the nested fixture · 1 call" in screen
         and "Ran Print the fixture output" in screen
     ))
@@ -1779,8 +1775,16 @@ def verify_git_header(pi, tmux):
             lines = screen.splitlines()
             return lines[bounds[3] + 1].strip() if bounds[3] + 1 < len(lines) else ""
 
+        def bottom_telemetry(screen, width=WIDE):
+            bounds = composer_bounds(screen, width)
+            if not bounds:
+                return ""
+            lines = screen.splitlines()
+            return lines[bounds[3] + 2].strip() if bounds[3] + 2 < len(lines) else ""
+
         def has_location(suffix, width=WIDE):
-            return lambda screen: f"{workspace_name} │ {suffix} │" in location(screen, width)
+            pattern = re.compile(rf"{re.escape(workspace_name)} \| \ue725 {re.escape(suffix)}(?:\s|$)")
+            return lambda screen: bool(pattern.search(location(screen, width)))
 
         screen = term.wait("current directory before Git branch", has_location("main"))
         assert sum(workspace_name in row for row in screen.splitlines()) == 2, screen
@@ -1798,12 +1802,12 @@ def verify_git_header(pi, tmux):
         term.wait("external edit shows the net diff without untracked lines or double counting", has_location("main +2 −2"))
         git(term, "switch", "--quiet", "-c", "测试")
         term.wait("external branch switch with diff", has_location("测试 +2 −2"))
-        term.resize(70)
-        term.wait("CJK workspace and branch compact cleanly at 70 cols",
-                  lambda s: f"{workspace_name} │ 测试* │" in location(s, 70))
+        term.resize(28)
+        term.wait("CJK workspace and branch compact cleanly at 28 cols",
+                  lambda s: f"{workspace_name} | \ue725 测试*" in location(s, 28))
         term.resize(NARROW)
         term.wait("narrow statusline stays within bounds and keeps model",
-                  lambda s: "PTY Model" in location(s, NARROW) and all(len(l) <= NARROW for l in s.splitlines()))
+                  lambda s: "PTY Model" in bottom_telemetry(s, NARROW) and all(len(l) <= NARROW for l in s.splitlines()))
         term.resize(WIDE)
         git(term, "switch", "--quiet", "--detach")
         term.wait("detached HEAD with diff", has_location("detached +2 −2"))

@@ -25,19 +25,19 @@
 
 ---
 
-## `agy` 风格底部状态栏（Adaptive Statusline）
+## 底部状态栏（Adaptive Statusline）
 
-为消除无谓的顶部常驻 chrome 并最大化垂直阅读空间，`pi-slate-ui` 将全部会话遥测与上下文快捷键整合至编辑器下方的自适应两行状态栏（无 topbar）：
+为消除无谓的顶部常驻 chrome 并最大化垂直阅读空间，`pi-slate-ui` 将工作区坐标、模型推理配置、上下文进度与 Token 遥测整合至编辑器下方的自适应双行状态栏（无 topbar）：
 
-- **第一行（Telemetry）**：纯 Unicode 字符与双栏分割线（` │ `），左对齐呈现会话核心坐标，右对齐在有空间时呈现扩展状态或启动版本号：
-  - `目录路径 │ Git 分支 +新增 −删除 │ 模型 · Provider (思考等级) │ 上下文仪表盘 (pct% ▓▓░░░░ used/win)`
-- **确定性缩退顺序（Deterministic Shrink）**：当终端变窄时，按信息保留价值由低到高依次降级或折叠：`dir`（全路径 → 目录名 → 隐藏） → `git`（分支+净增删 → `分支*` → 隐藏） → `ctx`（完整 `pct% ▓▓▓▓▓▓ used/win` → 紧凑 `pct% ▓▓▓` → 最小 `pct%`） → `model`（完整含 provider 与思考级别 → 仅模型名）。
-- **上下文色温告警**：上下文用量 `< 75%` 保持静默 `muted`；`75%–89%` 切换 `warning`；`≥ 90%` 切换 `error`。
-- **第二行（Contextual Hints）**：根据当前状态动态显示精简按键提示（以 ` · ` 分隔）：
-  - 运行中：`Esc cancel · Ctrl+O tools · Ctrl+T think`
-  - 有草稿：`Enter send · Shift+Enter newline · Ctrl+O tools · Ctrl+T think`
-  - 空闲：`Ctrl+O tools · Ctrl+T think · /skills skills · /ui-theme theme · /hotkeys keys`
-- **高度响应式**：当终端高度 `< 18` 行时自动折叠第二行提示，将固定底部预算压缩至最少行。
+- **第一行（Workspace & Git）**：左对齐使用 Nerd Font 图标与细竖线分隔（` | `）呈现工作区位置与 Git 状态，右对齐在有空间时呈现扩展状态（`setStatus`）或欢迎页 Pi 版本号：
+  - `\uf07b 目录路径 | \ue725 Git 分支 +新增 −删除`（路径使用 `accent`，分支使用 `success`，增删计数沿用 diff 语义色）
+- **第二行（Model, Thinking, Context & Tokens）**：左对齐呈现当前模型、思考等级、实心色块上下文进度条与会话累积 `In`/`Out` 计数；右对齐在存在缓存或费用数据时展示 `R:` / `W:` / `CH:` / `$cost`：
+  - `模型名 | 思考等级 | ████████ pct% | In:N | Out:N`（模型名使用加粗 `mdHeading`，思考等级使用 `syntaxKeyword`，进度条仅使用前景色 `█` 与 `scrollbarTrack` 空槽，保持终端原生背景透明）
+- **确定性缩退顺序（Deterministic Shrink）**：当终端变窄时，按信息保留价值由低到高依次降级或折叠：
+  - 第一行：`dir`（全路径 → 目录名） → `git`（分支+净增删 → `分支*`） → 隐藏右侧 → 隐藏 `dir`（仅保留 `git`）
+  - 第二行：右侧完整缓存与费用 → 仅费用/`R:` → 隐藏右侧 → 上下文条从 8 格缩退为 4 格 → 隐藏 `Out:` → 隐藏 `In:` → 隐藏思考等级 → 上下文条缩退为纯 `pct%`
+- **上下文色温告警**：上下文用量 `< 75%` 使用 `accent`；`75%–89%` 切换 `warning`；`≥ 90%` 切换 `error`；未知用量使用 `muted`。
+- **高度响应式与补全态**：当终端高度 `< 18` 行或处于命令补全菜单状态时自动折叠第一行，仅保留第二行核心模型/上下文/Token 遥测。
 
 ---
 
@@ -65,7 +65,7 @@
 
 - **2 列左轨系统**：全屏正文、用户 `▎ ` 提示、思考 `│` 预览、工具 `│`/`┃` 轨以及第三方扩展记录（`PluginOutput` / `alignNotice` / `alignPluginRecord`）统一收敛到一致的水平基线，避免多层嵌套产生视觉锯齿。
 - **第三方工具与历史会话**：所有工具经过 `resolveToolRenderer` 封装统一标题与状态轨，同时透传插件原生交互组件（鼠标点击/焦点/键盘输入）；断开原插件恢复旧会话时，仍可展示保存的原始参数与文本结果，没有耗时字段的旧思考记录也能正常折叠与展开。
-- **渲染缓存与零拷贝流式架构**：全部截取、换行、对齐均通过 `@earendil-works/pi-tui` 的终端显示列宽（display width）完成；窄窗流式工具输出采用零中间拼接的环形下标缓存、预拆分头尾切片与宽符号快速路径（避免大字符串父缓冲滞留老年代），Codemode 采用对象身份与块级增量缓存，Thinking 动画与布局缓存解耦重绘，`formatStatuslineTelemetry` 采用 `O(1)` 预测量整数算术缩退。
+- **渲染缓存与零拷贝流式架构**：全部截取、换行、对齐均通过 `@earendil-works/pi-tui` 的终端显示列宽（display width）完成；窄窗流式工具输出采用零中间拼接的环形下标缓存、预拆分头尾切片与宽符号快速路径（避免大字符串父缓冲滞留老年代），Codemode 采用对象身份与块级增量缓存，Thinking 动画与布局缓存解耦重绘，`formatStatuslineRows`（`formatStatuslineTopRow` / `formatStatuslineBottomRow`）采用 `O(1)` 预测量整数算术缩退。
 
 ---
 

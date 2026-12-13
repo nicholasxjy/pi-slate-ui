@@ -203,12 +203,13 @@ test("SessionHeader and footer refresh when live theme Proxy changes colorMode a
 	const f = footer(tui, proxyTheme, footerData, {
 		keys: () => ({ getKeys: () => ["enter"] } as unknown as KeybindingsManager),
 		welcome: () => false,
-		working: () => false,
 		completing: () => false,
-		hasDraft: () => true,
 		location: () => ({ directory: "~/work", branch: "main", diff: "" }),
 		usage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }),
 		model: () => "m · p",
+		modelName: () => "m",
+		thinking: () => "default",
+		tokenStats: () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }),
 		syncPalette() {},
 	});
 	const fTrue = f.render(100);
