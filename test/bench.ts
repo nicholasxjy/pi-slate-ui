@@ -92,11 +92,17 @@ const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const prevTheme = (globalThis as Record<symbol, unknown>)[THEME_KEY];
 (globalThis as Record<symbol, unknown>)[THEME_KEY] = darkTheme;
 try {
+	const header = new Container();
+	const top = new Container();
+	top.addChild(header);
 	const chat = new Container();
+	const doc = new Container();
+	doc.children = [top, new Container(), chat];
+	const compact = { enabled: false, streamingPreview: true };
 	const tui = {
 		mode: "fullscreen",
 		terminal: { rows: 40, columns: 100, write() {} },
-		children: [chat],
+		children: [doc],
 		requestRender() {},
 		getScreenLines: () => [],
 	} as unknown as TUI;
@@ -104,7 +110,7 @@ try {
 		getCommands: () => [],
 		getSettings: () => ({ hideThinkingBlock: false, outputPad: 1 }),
 		appendEntry() {},
-	} as never, tui, darkTheme);
+	} as never, tui, darkTheme, undefined, undefined, undefined, undefined, () => compact);
 	const mdTheme = {
 		heading: (s: string) => s, link: (s: string) => s, linkUrl: (s: string) => s,
 		code: (s: string) => s, codeBlock: (s: string) => s, codeBlockBorder: (s: string) => s,
@@ -113,7 +119,7 @@ try {
 	} as MarkdownTheme;
 	const msgComp = new AssistantMessageComponent(undefined, false, mdTheme, "Thought", 1, []);
 	chat.addChild(msgComp);
-	transcript.prepare(undefined);
+	transcript.prepare(header);
 	const thinkingMsg: AssistantMessage = {
 		role: "assistant", api: "anthropic-messages", provider: "fixture", model: "fixture", stopReason: "stop", timestamp: 1,
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
@@ -121,7 +127,17 @@ try {
 	};
 	transcript.timings.updateMessage(thinkingMsg, { type: "thinking_start", contentIndex: 0, partial: thinkingMsg });
 	msgComp.updateContent(thinkingMsg, true);
-	measure("Live Thinking render (100 cols)", 20_000, () => msgComp.render(100));
+	if (!msgComp.render(100).some(row => row.includes("Thinking…"))) throw new Error("Missing Slate thinking block");
+	measure("Live thinking cached redraw (100 cols)", 20_000, () => msgComp.render(100));
+	compact.enabled = true;
+	compact.streamingPreview = false;
+	const reasoning = "Check **wrapping** and `state` with 中文字符. ".repeat(100);
+	measure("Compact thinking update with hidden preview (100 cols)", 200, index => {
+		thinkingMsg.content = [{ type: "thinking", thinking: reasoning + index }];
+		transcript.timings.updateMessage(thinkingMsg, { type: "thinking_delta", contentIndex: 0, delta: String(index), partial: thinkingMsg });
+		msgComp.updateContent(thinkingMsg, true);
+		return msgComp.render(100);
+	});
 	transcript.dispose();
 } finally {
 	(globalThis as Record<symbol, unknown>)[THEME_KEY] = prevTheme;

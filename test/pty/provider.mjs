@@ -504,6 +504,10 @@ export default function (pi) {
       const skillResult = last?.role === "toolResult" && last.toolCallId === skillRead.id
         && !last.isError && userText.includes("skill-code-tail");
       if (skill) appendFileSync("skill-input.jsonl", JSON.stringify([userText]) + "\n");
+      if (userText === "pty-prompt-skill-history") {
+        const history = messages.filter(m => m.role === "user").map(textContent).filter(text => skillInvocation.test(text));
+        appendFileSync("skill-input.jsonl", JSON.stringify(history) + "\n");
+      }
       if (inlineUsers.includes(inlineSkillPrompt)) appendFileSync("skill-input.jsonl", JSON.stringify(inlineUsers) + "\n");
       const fixtureCalls = [
         ["PTY startup title", [buildCall]],

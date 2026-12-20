@@ -444,6 +444,16 @@ export class SlateEditor extends CustomEditor {
 		this.nativeAutocompleteLimit = this.getAutocompleteMaxVisible();
 	}
 
+	dispose(): void {
+		this.setActivity(undefined);
+		// Pi cancels the debounce and pending request when the provider changes.
+		// A late Tab completion could otherwise notify the next editor's shared onChange.
+		super.setAutocompleteProvider({
+			getSuggestions: async () => null,
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+	}
+
 	override setAutocompleteProvider(provider: AutocompleteProvider): void {
 		this.popupState = undefined;
 		this.fileTotal = undefined;

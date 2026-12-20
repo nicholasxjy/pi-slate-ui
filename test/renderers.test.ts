@@ -732,6 +732,44 @@ test("stored agent results fold completion, show failure, and reveal raw text on
 	assert.deepEqual(visible(render({ status: "future" }, "Saved result", true)), [gap, `${gutter}Saved result`]);
 });
 
+test("reused Agent rows release the last plugin frame on completion and keep live redraws cached", (t) => {
+	t.mock.method(performance, "now", () => 0);
+	let frame = ["starting"];
+	let renders = 0;
+	const plugin = {
+		invalidate() {},
+		render() { renders++; return frame; },
+	};
+	const render = resolveToolRenderer("Agent", () => ({ renderResult: () => plugin })).renderResult!;
+	const ctx = context({ isPartial: true });
+	const live = render({ content: [], details: { status: "running" } }, ctx, testTheme, ctx);
+	const first = live.render(80);
+	assert.strictEqual(live.render(80), first);
+	frame = [];
+	assert.deepEqual(live.render(80), [], "an empty plugin frame drops the result separator");
+	frame = ["last plugin frame"];
+	assert.match(plain(live.render(80)), /last plugin frame/);
+	assert.equal(renders, 4, "poll the plugin once per draw, even without a tool update");
+
+	// Track the sanitized array owned by NativeToolBody, independently of GC timing.
+	const cache = live as { nativeBody?: { lines: readonly string[] }; nativeBounds?: { lines: readonly string[] } };
+	const lastFrame = cache.nativeBody?.lines;
+	assert.deepEqual(lastFrame, frame);
+	assert.notStrictEqual(lastFrame, frame);
+	assert.strictEqual(cache.nativeBounds?.lines, lastFrame);
+	const result = { content: [text("saved result")], details: { status: "completed" } };
+	const done = { ...ctx, isPartial: false, lastComponent: live };
+	const folded = render(result, done, testTheme, done);
+	assert.strictEqual(folded, live);
+	assert.equal(cache.nativeBody, undefined);
+	assert.equal(cache.nativeBounds, undefined);
+	assert.ok(!Object.values(folded).includes(lastFrame), "no separate reference to the last plugin frame");
+	assert.deepEqual(folded.render(80), []);
+	const expanded = { ...done, expanded: true };
+	assert.match(plain(render(result, expanded, testTheme, expanded).render(80)), /saved result/);
+	assert.equal(renders, 4);
+});
+
 test("live Agent drops complete OSC 52 requests and keeps the surrounding ANSI styling", () => {
 	const options = { expanded: false, isPartial: true };
 	const ctx = context(options);

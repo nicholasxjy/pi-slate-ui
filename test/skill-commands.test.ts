@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AssistantMessage, ImageContent, UserMessage } from "@earendil-works/pi-ai";
 import {
-	convertToLlm, createSyntheticSourceInfo, loadSkillsFromDir, type AutocompleteProviderFactory,
+	convertToLlm, createSyntheticSourceInfo, loadSkillsFromDir, SessionManager, type AutocompleteProviderFactory,
 	type BeforeAgentStartEvent, type ContextEventResult, type ContextWithSystemEvent, type ExtensionAPI, type ExtensionContext,
 	type ExtensionEvent, type InputEvent, type InputEventResult, type SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
@@ -70,19 +70,24 @@ async function setup(t: TestContext, enableSkillCommands = true, packageSource?:
 
 	type Hook = (event: ExtensionEvent, ctx: ExtensionContext) => unknown;
 	const handlers = new Map<ExtensionEvent["type"], Hook>();
+	const sessionDir = join(cwd, "sessions");
+	let session = SessionManager.create(cwd, sessionDir);
+	let loaded = skillCommands;
 	const commands = installSkillCommands({
 		on: ((type, handler) => {
 			handlers.set(type, handler as Hook);
 			return () => { handlers.delete(type); };
 		}) as ExtensionAPI["on"],
-		getCommands: () => [plugin, template, ...skillCommands],
+		getCommands: () => [plugin, template, ...loaded],
+		appendEntry: (type, data) => { session.appendCustomEntry(type, data); },
 	});
 	let provider: AutocompleteProvider | undefined;
 	let factory: AutocompleteProviderFactory | undefined;
 	const ctx = {
 		mode: "tui", cwd,
+		get sessionManager() { return session; },
 		ui: { addAutocompleteProvider(wrapper: AutocompleteProviderFactory) { factory = wrapper; provider = wrapper(base); } },
-	} as ExtensionContext;
+	} as unknown as ExtensionContext;
 	function emit(event: ExtensionEvent) {
 		const handler = handlers.get(event.type);
 		assert.ok(handler, `Expected a registered ${event.type} handler`);
@@ -93,6 +98,13 @@ async function setup(t: TestContext, enableSkillCommands = true, packageSource?:
 
 	return {
 		base, provider, commands, reviewFile,
+		get session() { return session; },
+		async reload(withSkills: boolean, reopen = false) {
+			await emit({ type: "session_shutdown", reason: "reload" });
+			loaded = withSkills ? skillCommands : [];
+			if (reopen) session = SessionManager.open(session.getSessionFile()!, sessionDir);
+			await emit({ type: "session_start", reason: reopen ? "resume" : "reload" });
+		},
 		rebuildAutocomplete: (enabled: boolean) => {
 			assert.ok(factory);
 			base = enabled ? baseWithSkills : baseWithoutSkills;
@@ -409,6 +421,144 @@ test("native skill arguments are substituted literally in the model request whil
 			{ type: "text", text: `${opening}Full: <${args}> <${args}>\nIndexed: ${indexed}${suffix}` }, image,
 		])]);
 	}
+});
+
+function skillText(path: string, arg: string) {
+	return `<skill name="review" location="${path}">\nCheck <$ARGUMENTS>\n</skill>\n\n${arg}`;
+}
+
+test("skill expansion survives a missing catalog, reload and reopen without duplicating the prompt", async t => {
+	const fixture = await setup(t);
+	const original = skillText(fixture.reviewFile, "alpha");
+	const saved = user([{ type: "text", text: original }, image, { type: "text", text: skillText(fixture.reviewFile, "beta") }]);
+	const id = fixture.session.appendMessage(saved);
+	const project = () => fixture.context(structuredClone(fixture.session.buildSessionContext().messages))?.messages;
+	const expected = [user([
+		{ type: "text", text: original.replace("$ARGUMENTS", "alpha") }, image,
+		{ type: "text", text: skillText(fixture.reviewFile, "beta").replace("$ARGUMENTS", "beta") },
+	])];
+	assert.deepEqual(project(), expected);
+	// The record must exist before any assistant reply or agent_settled callback.
+	const marker = fixture.session.getLeafEntry();
+	assert.equal(marker?.type, "custom");
+	assert.deepEqual(marker.data, { id, parts: [0, 2] });
+	assert.deepEqual(fixture.session.buildSessionContext().messages, [saved]);
+	await fixture.reload(false, true);
+	assert.deepEqual(project(), expected);
+	assert.deepEqual(project(), expected);
+	assert.equal(fixture.session.getEntryCount(), 2);
+	assert.equal(fixture.context([user(original, 2)]), undefined);
+	await fixture.reload(true);
+	assert.deepEqual(project(), expected);
+	assert.equal(fixture.session.getEntryCount(), 2);
+});
+
+test("unmarked legacy skill messages still require a matching catalog entry before recording", async t => {
+	const f = await setup(t);
+	const raw = skillText(f.reviewFile, "legacy");
+	f.session.appendMessage(user(raw));
+	await f.reload(false, true);
+	assert.equal(f.context([user(raw)]), undefined);
+	assert.equal(f.session.getEntryCount(), 1);
+	await f.reload(true);
+	assert.deepEqual(f.context([user(raw)])?.messages, [user(raw.replace("$ARGUMENTS", "legacy"))]);
+	assert.equal(f.session.getEntryCount(), 2);
+});
+
+test("saved skill decisions stay scoped to the original text, timestamp, and branch", async t => {
+	const f = await setup(t);
+	const root = f.session.appendMessage(user("root", 0));
+	const a = skillText(f.reviewFile, "one");
+	const b = skillText(f.reviewFile, "two");
+	const first = f.session.appendMessage(user(a));
+	f.session.appendMessage(user(b));
+	const project = () => f.context(structuredClone(f.session.buildSessionContext().messages))?.messages;
+	const expected = [user("root", 0), user(a.replace("$ARGUMENTS", "one")), user(b.replace("$ARGUMENTS", "two"))];
+	assert.deepEqual(project(), expected);
+	const marked = f.session.getLeafId()!;
+	await f.reload(false);
+	assert.deepEqual(project(), expected);
+	f.session.appendContextEdit(first, { content: skillText(f.reviewFile, "edited") });
+	assert.deepEqual(project(), [expected[0], user(skillText(f.reviewFile, "edited")), expected[2]]);
+	f.session.branch(root);
+	f.session.appendMessage(user(a));
+	assert.equal(project(), undefined, "a sibling branch with identical text has no verification");
+	f.session.branch(marked);
+	assert.deepEqual(project(), expected);
+	f.session.appendCompaction("keep skills", first, 2000);
+	assert.deepEqual(project()?.slice(-2), expected.slice(-2));
+});
+
+test("removing one of two identical messages cannot transfer its expansion to the other", async t => {
+	const f = await setup(t);
+	const raw = skillText(f.reviewFile, "same");
+	const expanded = raw.replace("$ARGUMENTS", "same");
+	const first = f.session.appendMessage(user(raw));
+	const project = () => f.context(structuredClone(f.session.buildSessionContext().messages))?.messages;
+	assert.deepEqual(project(), [user(expanded)]);
+	await f.reload(false);
+	f.session.appendMessage(user(raw));
+	assert.deepEqual(project(), [user(expanded), user(raw)]);
+	f.session.appendContextEdit(first, null);
+	assert.equal(project(), undefined);
+	await f.reload(false, true);
+	assert.equal(project(), undefined);
+	f.session.appendContextEdit(first, { content: raw });
+	assert.deepEqual(project(), [user(expanded), user(raw)]);
+});
+
+test("request-only trimming of identical skills cannot assign or reuse the wrong history record", async t => {
+	const f = await setup(t);
+	const raw = skillText(f.reviewFile, "same");
+	const expanded = raw.replace("$ARGUMENTS", "same");
+	const first = f.session.appendMessage(user(raw));
+	f.session.appendMessage(user(raw));
+	// A context hook can remove one occurrence without editing the session.
+	const cropped = () => structuredClone(f.session.buildSessionContext().messages.slice(1));
+	assert.deepEqual(f.context(cropped())?.messages, [user(expanded)]);
+	assert.equal(f.session.getEntryCount(), 2, "the surviving occurrence has no provable entry ID");
+	f.session.appendCustomEntry("pi-slate-ui:skill-arguments:v1", { id: first, parts: [0] });
+	await f.reload(false, true);
+	assert.equal(f.context(cropped()), undefined);
+	const full = structuredClone(f.session.buildSessionContext().messages);
+	assert.deepEqual(f.context(full)?.messages, [user(expanded), user(raw)]);
+});
+
+test("request-only duplication does not borrow a saved decision or affect distinct skills at the same timestamp", async t => {
+	const f = await setup(t);
+	const raw = skillText(f.reviewFile, "duplicate");
+	const distinct = skillText(f.reviewFile, "distinct");
+	const expanded = user(raw.replace("$ARGUMENTS", "duplicate"));
+	const other = user(distinct.replace("$ARGUMENTS", "distinct"));
+	f.session.appendMessage(user(raw));
+	const id = f.session.appendMessage(user(distinct));
+	const request = [user(raw), user(distinct), user(raw)];
+	assert.deepEqual(f.context(request)?.messages, [expanded, other, expanded]);
+	assert.equal(f.session.getEntryCount(), 3);
+	const marker = f.session.getLeafEntry();
+	assert.equal(marker?.type, "custom");
+	assert.deepEqual(marker.data, { id, parts: [0] });
+	await f.reload(false, true);
+	assert.deepEqual(f.context(request)?.messages, [user(raw), other, user(raw)]);
+});
+
+test("skill history ignores invalid records and never authorizes other text blocks", async t => {
+	const f = await setup(t);
+	const valid = skillText(f.reviewFile, "valid");
+	const unknown = skillText(f.reviewFile + ".moved", "unknown");
+	const content = user([{ type: "text", text: unknown }, { type: "text", text: valid }]);
+	const id = f.session.appendMessage(content);
+	const key = "pi-slate-ui:skill-arguments:v1";
+	f.session.appendCustomEntry(key, { id: "missing", parts: [0] });
+	for (const parts of [["0"], [], [99], [-1], [0, 0], [0, 99]]) {
+		f.session.appendCustomEntry(key, { id, parts });
+	}
+	const expected = [user([{ type: "text", text: unknown }, { type: "text", text: valid.replace("$ARGUMENTS", "valid") }])];
+	assert.deepEqual(f.context([structuredClone(content)])?.messages, expected);
+	await f.reload(false);
+	assert.deepEqual(f.context([structuredClone(content)])?.messages, expected);
+	assert.equal(f.context([user(valid)]), undefined);
+	assert.equal(f.context([user(unknown)]), undefined);
 });
 
 test("queued prompts with skill mentions leave model context unchanged during a tool continuation", async t => {

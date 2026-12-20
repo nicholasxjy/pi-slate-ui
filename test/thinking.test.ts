@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantMessageComponent, BashExecutionComponent, CustomMessageComponent } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { Container, getKeybindings, KeybindingsManager, type MarkdownTheme, setKeybindings, stripTerminalSequences, Text, TUI_KEYBINDINGS, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, KeybindingsManager as AgentKeybindingsManager, MarkdownTransformer, Theme } from "@earendil-works/pi-coding-agent";
+import { Container, getKeybindings, KeybindingsManager, Markdown, type MarkdownTheme, MouseRegion, setKeybindings, stripTerminalSequences, Text, TUI_KEYBINDINGS, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { slateTheme } from "../src/appearance.ts";
+import type { CompactConfig } from "../src/compact.ts";
 import { ThinkingTranscript } from "../src/thinking.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
@@ -28,7 +29,7 @@ function makeMarkdownTheme(theme: Theme): MarkdownTheme {
 	};
 }
 
-function setupTranscript(activeTheme: () => Theme, mode: "fullscreen" | "regular" = "fullscreen", hideThinkingBlock = false) {
+function setupTranscript(activeTheme: () => Theme, mode: "fullscreen" | "regular" = "fullscreen", hideThinkingBlock = false, compact?: () => CompactConfig) {
 	const proxyTheme = new Proxy({}, {
 		get(_t, prop) {
 			const t = activeTheme();
@@ -55,8 +56,34 @@ function setupTranscript(activeTheme: () => Theme, mode: "fullscreen" | "regular
 		getSettings: () => ({ outputPad: 1, hideThinkingBlock }),
 		appendEntry() {},
 	} as unknown as ExtensionAPI;
-	const transcript = new ThinkingTranscript(pi, tui, proxyTheme);
+	const transcript = new ThinkingTranscript(pi, tui, proxyTheme, undefined, undefined, undefined, undefined, compact);
 	return { transcript, chat, dummyHeader, proxyTheme };
+}
+
+function setupCompactThinking(mode: "regular" | "fullscreen", transformers: readonly MarkdownTransformer[] = []) {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const compact = { enabled: true, streamingPreview: false };
+	const { transcript, chat, dummyHeader, proxyTheme } = setupTranscript(() => theme, mode, false, () => compact);
+	const component = new AssistantMessageComponent(undefined, false, makeMarkdownTheme(proxyTheme), "Thought", 1, transformers);
+	chat.addChild(component);
+	transcript.prepare(dummyHeader);
+	const thought = { type: "thinking" as const, thinking: "" };
+	const msg: AssistantMessage = {
+		role: "assistant", api: "anthropic-messages", provider: "fixture", model: "fixture", stopReason: "stop", timestamp: 1,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: [thought],
+	};
+	transcript.timings.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
+	return {
+		compact, component, transcript,
+		update(text: string, finished = false) {
+			thought.thinking = text;
+			if (finished) transcript.timings.updateMessage(msg, "message_end");
+			component.updateContent(msg, !finished);
+		},
+		render: () => component.render(60).map(stripTerminalSequences).join("\n"),
+		toggle: () => assert.ok(transcript.handleKey("\x05", getKeybindings() as AgentKeybindingsManager)),
+	};
 }
 
 test("styleAssistantMarkdown caches rendered line arrays by identity and refreshes on theme Proxy swap", () => {
@@ -152,6 +179,91 @@ test("the live preview counts wrapped terminal rows and returns to three rows af
 		component.setHideThinkingBlock(false);
 		assert.deepEqual(body(), ["…", "宇宙洪荒", "日月盈昃", "辰宿列张"]);
 	}
+});
+
+test("compact thinking defers hidden native Markdown until expansion or a visible preview", (t) => {
+	const render = t.mock.method(Markdown.prototype, "render");
+	for (const mode of ["regular", "fullscreen"] as const) {
+		const live = setupCompactThinking(mode);
+		t.after(() => live.transcript.dispose());
+		render.mock.resetCalls();
+		for (const text of ["one", "one\n\ntwo", "one\n\ntwo\n\n**three**"]) {
+			live.update(text);
+			const rows = live.render();
+			assert.match(rows, /Thinking…/);
+			assert.doesNotMatch(rows, /one|two|three/);
+		}
+		assert.equal(render.mock.callCount(), 0);
+		live.toggle();
+		assert.match(live.render(), /one.*two.*three/s);
+		assert.equal(render.mock.callCount(), 1);
+		live.toggle();
+		live.update("first\n\nlast");
+		assert.doesNotMatch(live.render(), /last/);
+		assert.equal(render.mock.callCount(), 1);
+		live.compact.streamingPreview = true;
+		const preview = live.render();
+		assert.match(preview, /last/);
+		assert.doesNotMatch(preview, /first/);
+		live.compact.streamingPreview = false;
+		live.compact.enabled = false;
+		assert.match(live.render(), /first.*last/s);
+		assert.equal(render.mock.callCount(), 3);
+		live.compact.enabled = true;
+		live.update("final thought", true);
+		assert.doesNotMatch(live.render(), /final thought/);
+		live.toggle();
+		assert.match(live.render(), /final thought/);
+		assert.equal(render.mock.callCount(), 4);
+	}
+});
+
+test("hidden compact thinking preserves stateful Markdown transformer visits across streaming updates", (t) => {
+	const visits: string[] = [];
+	const live = setupCompactThinking("regular", [(text, ctx) => {
+		visits.push(`${ctx.messageType} ${text}`);
+		return `visit${visits.length} ${text}`;
+	}]);
+	t.after(() => live.transcript.dispose());
+	for (const text of ["a", "ab", "abc"]) {
+		live.update(text);
+		assert.doesNotMatch(live.render(), /visit/);
+	}
+	assert.deepEqual(visits, ["assistant-thinking a", "assistant-thinking ab", "assistant-thinking abc"]);
+	live.toggle();
+	assert.match(live.render(), /visit3 abc/);
+	assert.equal(visits.length, 3);
+});
+
+test("hidden compact thinking still renders when Pi's transformer list is missing, unfamiliar or replaced", (t) => {
+	const render = t.mock.method(Markdown.prototype, "render");
+	const live = setupCompactThinking("fullscreen");
+	t.after(() => live.transcript.dispose());
+	// Pi captures the original transformer list when it creates the Markdown slot.
+	live.update("initial");
+	for (const markdownTransformers of [undefined, { length: 0 }, []]) {
+		Object.assign(live.component, { markdownTransformers });
+		live.update("hidden");
+		assert.doesNotMatch(live.render(), /hidden/);
+	}
+	assert.equal(render.mock.callCount(), 3);
+});
+
+test("hidden compact thinking keeps rendering a custom body inside Pi's mouse region", (t) => {
+	const live = setupCompactThinking("fullscreen");
+	t.after(() => live.transcript.dispose());
+	const content = live.component.children[0];
+	assert.ok(content instanceof Container);
+	const addChild = content.addChild.bind(content);
+	const body = new Text("custom output", 1, 0);
+	const render = t.mock.method(body, "render");
+	const custom = new MouseRegion(body, () => undefined);
+	content.addChild = child => addChild(child instanceof MouseRegion ? custom : child);
+	live.update("hidden");
+	assert.doesNotMatch(live.render(), /custom output/);
+	assert.equal(render.mock.callCount(), 1);
+	live.toggle();
+	assert.match(live.render(), /custom output/);
 });
 
 test("expanded thinking wraps wide text and uses thinkingText ink in 256 colors", () => {

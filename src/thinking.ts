@@ -103,13 +103,18 @@ class ThinkingBlock implements Component {
 	private hidden: boolean;
 	private readonly isSelected: () => boolean;
 	private readonly compact: () => CompactConfig;
+	private readonly canDeferMarkdown: (body?: Component) => boolean;
 
-	constructor(theme: Theme, tui: TUI, hidden: boolean, isSelected: () => boolean, compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG) {
+	constructor(
+		theme: Theme, tui: TUI, hidden: boolean, isSelected: () => boolean,
+		compact: () => CompactConfig, canDeferMarkdown: (body?: Component) => boolean,
+	) {
 		this.theme = theme;
 		this.tui = tui;
 		this.hidden = hidden;
 		this.isSelected = isSelected;
 		this.compact = compact;
+		this.canDeferMarkdown = canDeferMarkdown;
 	}
 
 	get isExpanded() { return this.expanded; }
@@ -167,7 +172,9 @@ class ThinkingBlock implements Component {
 		if (this.layoutCache && (this.layoutCache.themeName !== themeName || this.layoutCache.colorMode !== colorMode || this.layoutCache.themeColors !== themeColors)) {
 			this.body?.invalidate();
 		}
-		const bodyLines = open ? this.body?.render(room + 2 * this.pad) : undefined;
+		const hidePreview = this.active && !this.expanded && compactEnabled && !compactStreamPreview;
+		const bodyLines = open && (!hidePreview || !this.canDeferMarkdown(this.body))
+			? this.body?.render(room + 2 * this.pad) : undefined;
 		let layout = this.layoutCache;
 		if (
 			!layout ||
@@ -195,22 +202,18 @@ class ThinkingBlock implements Component {
 			const styledDetail = minimal ? theme.style(detail, { dim: true }) : theme.fg("dim", detail);
 			const rawHeaderTail = " " + label + styledDetail;
 			const contentLines: string[] = [];
-			if (bodyLines?.length) {
+			if (bodyLines?.length && !hidePreview) {
 				let body = bodyLines;
 				if (this.active && !this.expanded) {
 					if (compactEnabled) {
-						if (!compactStreamPreview) {
-							body = [];
-						} else {
-							let lastLine: string | undefined;
-							for (let i = body.length - 1; i >= 0; i--) {
-								if (stripTerminalSequences(body[i]).trim().length > 0) {
-									lastLine = body[i];
-									break;
-								}
+						let lastLine: string | undefined;
+						for (let i = body.length - 1; i >= 0; i--) {
+							if (stripTerminalSequences(body[i]).trim().length > 0) {
+								lastLine = body[i];
+								break;
 							}
-							body = lastLine !== undefined ? [lastLine] : [];
 						}
+						body = lastLine !== undefined ? [lastLine] : [];
 					} else if (body.length > THINKING_PREVIEW_LINES) {
 						contentLines.push(theme.fg("dim", "…"));
 						body = body.slice(-THINKING_PREVIEW_LINES);
@@ -631,8 +634,17 @@ export class ThinkingTranscript {
 		if (!(content instanceof Container)) return;
 		const initial = this.pi.getSettings();
 		let pad: number = initial.outputPad ?? 1;
-		const nativeHidden = (component as unknown as { hideThinkingBlock?: boolean }).hideThinkingBlock;
-		let hidden = typeof nativeHidden === "boolean" ? nativeHidden : Boolean(initial.hideThinkingBlock);
+		const host = component as unknown as { hideThinkingBlock?: boolean; markdownTransformers?: unknown };
+		let hidden = typeof host.hideThinkingBlock === "boolean" ? host.hideThinkingBlock : Boolean(initial.hideThinkingBlock);
+		// Pi 1.8 captures this array when it creates each Markdown slot. Keep calling
+		// render for stateful transformers, replaced lists and unfamiliar components.
+		const transformers = host.markdownTransformers;
+		const canDeferMarkdown = (body?: Component) => {
+			if (!Array.isArray(transformers) || transformers.length || host.markdownTransformers !== transformers) return false;
+			if (!(body instanceof MouseRegion) || body.constructor !== MouseRegion) return false;
+			const inner = mouseRegionChild(body);
+			return inner instanceof Markdown && inner.constructor === Markdown;
+		};
 		const blocks = new Map<number, ThinkingBlock>();
 		const regions = new Map<ThinkingBlock, MouseRegion>();
 		const markdownRestores = new Map<Markdown, () => void>();
@@ -668,7 +680,9 @@ export class ThinkingTranscript {
 				if (inner instanceof Markdown && !markdownRestores.has(inner)) {
 					markdownRestores.set(inner, styleAssistantMarkdown(inner, this.theme, getThinkingTheme(), 0, minimalThinking));
 				}
-				const block: ThinkingBlock = blocks.get(run.start) ?? new ThinkingBlock(this.theme, this.tui, hidden, () => this.selected === block, this.compact);
+				const block: ThinkingBlock = blocks.get(run.start) ?? new ThinkingBlock(
+					this.theme, this.tui, hidden, () => this.selected === block, this.compact, canDeferMarkdown,
+				);
 				blocks.set(run.start, block);
 				block.update(body, inner instanceof Markdown ? 0 : pad, run.active, run.ms);
 				if (!body) {

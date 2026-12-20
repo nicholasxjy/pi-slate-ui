@@ -445,26 +445,26 @@ export function footer(tui: TUI, theme: Theme, data: ReadonlyFooterDataProvider,
 		render(width) {
 			state.syncPalette();
 			if (width < 1) return [];
-			const keys = state.keys();
-			const expand = keys?.getKeys("app.tools.expand")[0];
 			const statusMap = data.getExtensionStatuses();
 			const mode = tui.mode;
 			const statuses = statusMap.size === 0
 				? ""
 				: Array.from(statusMap.values(), singleLine).filter(Boolean).join(mode === "regular" ? "  ·  " : " | ");
-			const welcome = state.welcome();
 			const completing = state.completing();
+			if (mode === "regular" && completing) {
+				return statuses ? [theme.fg("muted", truncateToWidth(statuses, width, "…"))] : [];
+			}
+
+			const keys = state.keys();
+			const expand = keys?.getKeys("app.tools.expand")[0];
+			const welcome = state.welcome();
 			const compact = tui.terminal.rows < 18;
 			const location = state.location();
 			const usage = state.usage();
 			const model = state.model();
 			const modelName = state.modelName?.();
 			const thinking = state.thinking?.();
-			const tokenStats = state.tokenStats?.();
-
-			if (mode === "regular" && completing) {
-				return statuses ? [theme.fg("muted", truncateToWidth(statuses, width, "…"))] : [];
-			}
+			const tokenStats = mode === "regular" ? undefined : state.tokenStats?.();
 
 			const themeName = theme.name;
 			const colorMode = theme.getColorMode();

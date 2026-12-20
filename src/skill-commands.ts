@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import type { UserMessage } from "@earendil-works/pi-ai";
-import { parseFrontmatter, parseSkillBlock, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { parseFrontmatter, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, type AutocompleteItem, type AutocompleteProvider } from "@earendil-works/pi-tui";
+import { skillArguments } from "./skill-arguments.ts";
 
 const NATIVE_PREFIX = "skill:";
 
@@ -140,44 +140,7 @@ function wrapProvider(
 	};
 }
 
-function substituteArguments(body: string, args: string): string {
-	const words = args.split(/\s+/u).filter(Boolean);
-	const placeholders = /\$\{ARGUMENTS(?:\[(0|[1-9]\d*)\])?\}|\$ARGUMENTS\b(?:\[(0|[1-9]\d*)\])?|\$(0|[1-9]\d*)(?!\d)/gu;
-	return body.replace(placeholders, (placeholder, braced: string | undefined, indexed: string | undefined, short: string | undefined) => {
-		const index = braced ?? indexed ?? short;
-		if (index === undefined) return args;
-		const position = Number(index);
-		if (short !== undefined && position >= words.length + 20) return placeholder;
-		return words[position] ?? "";
-	});
-}
-
-function expandArguments(message: UserMessage, native: Catalog["native"]): UserMessage {
-	function substitute(text: string): string {
-		if (!text.includes("$")) return text;
-		const expanded = parseSkillBlock(text);
-		if (!expanded || native.get(`${NATIVE_PREFIX}${expanded.name}`)?.filePath !== expanded.location) return text;
-		const contentStart = `<skill name="${expanded.name}" location="${expanded.location}">\n`.length;
-		const preludeEnd = expanded.content.indexOf("\n\n");
-		const bodyStart = expanded.content.startsWith("References are relative to ") && preludeEnd >= 0 ? preludeEnd + 2 : 0;
-		const body = expanded.content.slice(bodyStart);
-		const substituted = substituteArguments(body, expanded.userMessage ?? "");
-		return text.slice(0, contentStart + bodyStart) + substituted + text.slice(contentStart + expanded.content.length);
-	}
-	const original = message.content;
-	if (typeof original === "string") {
-		const content = substitute(original);
-		return content === original ? message : { ...message, content };
-	}
-	const content = original.map(part => {
-		if (part.type !== "text") return part;
-		const text = substitute(part.text);
-		return text === part.text ? part : { ...part, text };
-	});
-	return content.some((part, index) => part !== original[index]) ? { ...message, content } : message;
-}
-
-export function installSkillCommands(pi: Pick<ExtensionAPI, "on" | "getCommands">): {
+export function installSkillCommands(pi: Pick<ExtensionAPI, "on" | "getCommands" | "appendEntry">): {
 	tokens(): ReadonlySet<string>;
 	invocation(name: string): string;
 	hint(token: string): string | undefined;
@@ -188,6 +151,7 @@ export function installSkillCommands(pi: Pick<ExtensionAPI, "on" | "getCommands"
 	const disabled = new Set<string>();
 	let catalog: Catalog | undefined;
 	let probe: AbortController | undefined;
+	const argumentsHistory = skillArguments(pi, (name, path) => catalog?.native.get(`${NATIVE_PREFIX}${name}`)?.filePath === path);
 
 	function refreshTokens() {
 		tokens.clear();
@@ -206,6 +170,7 @@ export function installSkillCommands(pi: Pick<ExtensionAPI, "on" | "getCommands"
 	function resetSession() {
 		resetCatalog();
 		disabled.clear();
+		argumentsHistory.reset();
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -242,19 +207,9 @@ export function installSkillCommands(pi: Pick<ExtensionAPI, "on" | "getCommands"
 		if (ctx.mode !== "tui" || !disabled.size) return;
 		event.systemPromptOptions.skills = event.systemPromptOptions.skills.filter(skill => !disabled.has(skill.name));
 	});
-	pi.on("context_with_system", (event, ctx) => {
-		if (ctx.mode !== "tui" || !catalog?.native.size) return;
-		const { native } = catalog;
-		let changed = false;
-		const messages = event.messages.map(message => {
-			if (message.role !== "user") return message;
-			const outgoing = expandArguments(message, native);
-			if (outgoing !== message) changed = true;
-			return outgoing;
-		});
-		// Preserve Pi's system messages, tool updates, and the saved user messages.
-		if (changed) return { messages };
-	});
+	pi.on("session_tree", argumentsHistory.reset);
+	pi.on("session_compact", argumentsHistory.reset);
+	pi.on("context_with_system", argumentsHistory.project);
 
 	return {
 		tokens: () => tokens,

@@ -126,6 +126,36 @@ async function withEditorKeybindings(config: KeybindingsConfig, run: (keys: TuiK
 	}
 }
 
+test("disposing an editor cancels pending Tab completion without changing a shared draft callback", async () => {
+	await withEditorKeybindings({}, async keys => {
+		const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+		const old = makeEditor(theme, { mode: "regular", keybindings: keys });
+		const next = makeEditor(theme, { mode: "regular", keybindings: keys });
+		let draft = "";
+		old.onChange = next.onChange = text => { draft = text; };
+		const provider = new CombinedAutocompleteProvider([], process.cwd());
+		const pending = Promise.withResolvers<Awaited<ReturnType<AutocompleteProvider["getSuggestions"]>>>();
+		let signal: AbortSignal | undefined;
+		provider.getSuggestions = (_lines, _line, _col, options) => {
+			signal = options.signal;
+			return pending.promise;
+		};
+		old.setAutocompleteProvider(provider);
+		old.setText("!cat @foo");
+		old.handleInput(tab);
+		await setImmediate();
+		assert.ok(signal && !signal.aborted);
+		old.dispose();
+		next.setText("new draft");
+		pending.resolve({ items: [{ value: "@foo.txt", label: "foo.txt" }], prefix: "@foo" });
+		await setImmediate();
+		assert.ok(signal.aborted);
+		assert.equal(draft, "new draft");
+		assert.equal(old.getText(), "!cat @foo");
+		assert.equal(old.isShowingAutocomplete(), false);
+	});
+});
+
 function makeSkillEditor(mode: TuiMode, keybindings: TuiKeybindingsManager, getSkillHint?: (token: string) => string | undefined) {
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 	const editor = makeEditor(theme, { mode, keybindings, getSkillTokens: () => new Set([probeSkill]), getSkillHint });

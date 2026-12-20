@@ -155,6 +155,7 @@ test("footer renders 2-row image-style statusline at normal height and collapses
 	const terminal = { rows: 40 };
 	const tui = { mode: "fullscreen", terminal } as unknown as TUI;
 	let completing = false;
+	let cacheHitRate: number | undefined = 25;
 	const f = footer(tui, theme, footerData, {
 		keys: () => ({
 			getKeys: () => ["ctrl+o"],
@@ -166,7 +167,7 @@ test("footer renders 2-row image-style statusline at normal height and collapses
 		model: () => "Slate · provider",
 		modelName: () => "Slate",
 		thinking: () => "default",
-		tokenStats: () => ({ input: 1200, output: 340, cacheRead: 500, cacheWrite: 0, cost: 0.0042, cacheHitRate: 25 }),
+		tokenStats: () => ({ input: 1200, output: 340, cacheRead: 500, cacheWrite: 0, cost: 0.0042, cacheHitRate }),
 		syncPalette() {},
 	});
 
@@ -176,6 +177,12 @@ test("footer renders 2-row image-style statusline at normal height and collapses
 	assert.ok(normalPlain[0].includes(`${ICON_FOLDER} ~/repo`) && normalPlain[0].includes(`${ICON_BRANCH} main +1 −0`), normalPlain[0]);
 	assert.ok(normalPlain[1].includes("Slate") && normalPlain[1].includes("default") && normalPlain[1].includes("10%"), normalPlain[1]);
 	assert.ok(normalPlain[1].includes("In:1.2k") && normalPlain[1].includes("Out:340") && normalPlain[1].includes("$0.0042"), normalPlain[1]);
+
+	assert.match(normalPlain[1], /CH:25%/);
+	cacheHitRate = undefined;
+	const afterZeroUsage = stripTerminalSequences(f.render(100)[1]);
+	assert.doesNotMatch(afterZeroUsage, /CH:/);
+	assert.match(afterZeroUsage, /R:500.*\$0\.0042/);
 
 	completing = true;
 	const completingRows = f.render(100);
@@ -187,6 +194,40 @@ test("footer renders 2-row image-style statusline at normal height and collapses
 	const compactRows = f.render(100);
 	assert.equal(compactRows.length, 1);
 	assert.ok(stripTerminalSequences(compactRows[0]).includes("Slate"));
+});
+
+test("regular footer skips token totals and reads no context while completing", () => {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const statuses = new Map<string, string>();
+	const data: ReadonlyFooterDataProvider = {
+		getExtensionStatuses: () => statuses,
+		getGitBranch: () => null,
+		getAvailableProviderCount: () => 0,
+		onBranchChange: () => () => {},
+	};
+	const tui = { mode: "regular", terminal: { rows: 40 } } as TUI;
+	let completing = true;
+	let usageReads = 0;
+	const component = footer(tui, theme, data, {
+		keys: () => undefined,
+		welcome: () => false,
+		completing: () => completing,
+		location: () => ({ directory: "~/repo", branch: "main", diff: "" }),
+		usage() {
+			usageReads++;
+			return { tokens: 100, contextWindow: 1000, percent: 10 };
+		},
+		model: () => "Slate",
+		tokenStats: () => assert.fail("regular mode never displays totals"),
+		syncPalette() {},
+	});
+	assert.deepEqual(component.render(80), []);
+	statuses.set("test", "Ready");
+	assert.deepEqual(component.render(80).map(stripTerminalSequences), ["Ready"]);
+	assert.equal(usageReads, 0);
+	completing = false;
+	assert.deepEqual(component.render(80).map(stripTerminalSequences), ["Slate · ████ 10% · Ready"]);
+	assert.equal(usageReads, 1);
 });
 
 test("custom third-party theme falls back cleanly to host theme tokens without leaking Slate hex colors", () => {

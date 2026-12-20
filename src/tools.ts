@@ -1545,8 +1545,7 @@ class ToolRows implements Component {
 	private separateResult = false;
 	private suppressSeparator = false;
 	nativeBody?: NativeToolBody;
-	private nativeBounds?: { x: number; y: number; width: number; height: number };
-	private nativeLines?: readonly string[];
+	private nativeBounds?: { x: number; y: number; width: number; lines: readonly string[] };
 
 	update(
 		theme: Theme,
@@ -1636,8 +1635,9 @@ class ToolRows implements Component {
 		if (!bounds) return undefined;
 		const x = event.x - bounds.x;
 		const y = event.y - bounds.y;
-		if (x < 0 || x >= bounds.width || y < 0 || y >= bounds.height) return undefined;
-		return this.nativeBody?.handleMouse({ ...event, x, y, width: bounds.width, height: bounds.height });
+		const height = bounds.lines.length;
+		if (x < 0 || x >= bounds.width || y < 0 || y >= height) return undefined;
+		return this.nativeBody?.handleMouse({ ...event, x, y, width: bounds.width, height });
 	}
 
 	render(width: number): string[] {
@@ -1679,9 +1679,10 @@ class ToolRows implements Component {
 		// Native controls can redraw on input without a tool update. Reuse the panel when their lines are unchanged.
 		let updatedBody: readonly string[] | undefined;
 		if (width === this.width) {
-			if (!this.nativeBounds) return this.rendered;
-			updatedBody = this.nativeBody?.render(this.nativeBounds.width);
-			if (updatedBody === this.nativeLines) return this.rendered;
+			const bounds = this.nativeBounds;
+			if (!bounds) return this.rendered;
+			updatedBody = this.nativeBody?.render(bounds.width);
+			if (updatedBody === bounds.lines) return this.rendered;
 		}
 		const layoutMatches = !themeChanged &&
 			this.cacheThemeColors === themeColors &&
@@ -1732,8 +1733,7 @@ class ToolRows implements Component {
 				const railWidth = visibleWidth(rail);
 				const room = bodyWidth - railWidth;
 				const lines = updatedBody ?? row.native.render(room);
-				this.nativeLines = lines;
-				this.nativeBounds = { x: visibleWidth(prefix) + railWidth, y: rendered.length, width: room, height: lines.length };
+				this.nativeBounds = { x: visibleWidth(prefix) + railWidth, y: rendered.length, width: room, lines };
 				for (const line of lines) {
 					if (isInlineImageRow(line)) rendered.push(prefix + rail + line);
 					else rendered.push(prefix + paintPanelLine(rail, theme.fg(row.color, line), visibleWidth(line) + railWidth, bodyWidth, theme, pendingTool ? "toolPendingBg" : row.background));
@@ -1770,7 +1770,7 @@ class ToolRows implements Component {
 				if (!active.has(key)) cache.delete(key);
 			}
 		}
-		if (this.nativeBounds?.height === 0 && this.separateResult && rendered.length === 1 && rendered[0] === separator) rendered.pop();
+		if (this.nativeBounds?.lines.length === 0 && this.separateResult && rendered.length === 1 && rendered[0] === separator) rendered.pop();
 		this.width = width;
 		this.rendered = rendered;
 		return rendered;

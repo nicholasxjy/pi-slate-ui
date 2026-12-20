@@ -30,6 +30,16 @@ Add `-l` to install for the current project only. From a local checkout, run `pi
 
 For persistent settings such as `theme` (`slate-dark`, `slate-light`, or `system`) and `tuiMode`, edit `~/.pi/agent/settings.json` or the project's `.pi/settings.json`. [Pi settings](https://docs.pi.dev/latest/settings)
 
+### Skill arguments
+
+For interactive skill invocations, Slate expands `$ARGUMENTS`, indexed arguments such as `$ARGUMENTS[0]`, and short forms such as `$0` in the model request. Indices start at zero. Short forms also apply inside shell examples and prices.
+
+Pi saves the original prompt. When Slate expands a skill, it records the source entry ID and the affected text block indices in a versioned custom session entry. This lets Slate repeat the expansion on the same branch after a reload or resume, even if the skill file has moved or disappeared. Older messages without a record still require a loaded skill with the same name and path.
+
+### Cache statistics
+
+In fullscreen mode, `R` and `W` show cumulative cache reads and writes across the session. `CH` shows the share of input tokens read from cache for the latest assistant reply, including cache writes in the denominator. Slate hides `CH` when that reply has no reported input tokens.
+
 ### Terminal title
 
 In interactive sessions, Slate turns the terminal title into a compact multi-tab status indicator that latches onto the current subtask across thinking turns and tool gaps:

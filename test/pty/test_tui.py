@@ -99,7 +99,7 @@ class PiTerminal:
             self.skill_path.parent.mkdir(parents=True)
             self.skill_path.write_text(
                 f"---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n"
-                f"{SKILL_PARAGRAPH}\n\n```text\n{SKILL_TAIL}\n```\n",
+                f"{SKILL_PARAGRAPH}\n\nTarget <$ARGUMENTS>\n\n```text\n{SKILL_TAIL}\n```\n",
                 encoding="utf-8",
             )
             (self.skill_path.parent.parent / "other-skill.md").write_text(
@@ -846,8 +846,11 @@ def stream_thinking_preview(term):
 
 def verify_live_preview_resize(term, wide_preview, height):
     term.resize(NARROW, 70)
+    # tmux can crop the old wide frame before Pi handles SIGWINCH. Its tail may
+    # still be visible on a separate line while the preceding word is cut off.
     screen = term.wait("live preview rewraps at narrow width", lambda s: (
-        LIVE_THOUGHT in s and "reasoning-tail" in s
+        LIVE_THOUGHT in s and "reasoning-48" in s and "reasoning-tail" in s
+        and (term.mode != "fullscreen" or composer_bounds(s, NARROW))
     ))
     narrow_body = live_preview(screen, NARROW, term.mode)
     assert len(narrow_body) == 3 and narrow_body[-1].endswith("reasoning-tail"), screen
@@ -1510,9 +1513,12 @@ def verify_skill(term):
         return (
             f'<skill name="{SKILL_NAME}" location="{term.skill_path}">\n'
             f"References are relative to {term.skill_path.parent}.\n\n"
-            f"{SKILL_PARAGRAPH}\n\n```text\n{SKILL_TAIL}\n```\n</skill>"
+            f"{SKILL_PARAGRAPH}\n\nTarget <$ARGUMENTS>\n\n```text\n{SKILL_TAIL}\n```\n</skill>"
             + (f"\n\n{arguments}" if arguments else "")
         )
+
+    def expanded_skill(arguments=""):
+        return skill_block(arguments).replace("$ARGUMENTS", arguments)
 
     def saved_user_texts():
         texts = []
@@ -1534,7 +1540,7 @@ def verify_skill(term):
     term.type(SKILL_REQUEST)
     term.wait("completed skill draft has arguments", lambda screen: draft(screen, WIDE, f"{SKILL_COMMAND} {SKILL_REQUEST}"))
     term.key("Enter")
-    expected_inputs.append([skill_block(SKILL_REQUEST)])
+    expected_inputs.append([expanded_skill(SKILL_REQUEST)])
     screen = wait_for_turn(SKILL_FINISHED)
     assert model_inputs() == expected_inputs
     assert_prompt(screen, SKILL_REQUEST)
@@ -1574,7 +1580,7 @@ def verify_skill(term):
     term.type(SKILL_COMMAND)
     term.wait("fully typed skill command in the editor", lambda screen: SKILL_COMMAND in screen)
     term.key("Enter")
-    expected_inputs.append([skill_block()])
+    expected_inputs.append([expanded_skill()])
     screen = wait_for_turn(f"{SKILL_FINISHED} without arguments")
     assert model_inputs() == expected_inputs
     assert_prompt(screen, palette="light")
@@ -1589,7 +1595,7 @@ def verify_skill(term):
     native_args = f"{SKILL_REQUEST} native"
     term.type(f"{SKILL_NATIVE_COMMAND} {native_args}")
     term.key("Enter")
-    expected_inputs.append([skill_block(native_args)])
+    expected_inputs.append([expanded_skill(native_args)])
     screen = wait_for_turn(f"{SKILL_FINISHED} native")
     assert model_inputs() == expected_inputs
     assert_prompt(screen, native_args, palette="light")
@@ -1619,7 +1625,19 @@ def verify_skill(term):
         screen = wait_for_turn("PTY slash prose finished")
         assert screen.splitlines().count(f"❯ {SKILL_SLASH_PROSE}") == 1, screen
     verify_skill_browser(term)
-    print(f"PASS {term.mode} skill completion, transcript, model payloads, reload, resume and browser", flush=True)
+
+    # The provider sees exactly the same expanded history after the skill disappears.
+    term.skill_path.unlink()
+    term.type("/reload")
+    term.key("Enter")
+    term.wait("reload without the skill", lambda screen: "Reloaded keybindings" in screen and draft(screen, WIDE))
+    term.type("pty-prompt-skill-history")
+    term.key("Enter")
+    wait_for_turn("PTY prompt received skill-history")
+    expected_inputs.append([expanded_skill(), expanded_skill(native_args)])
+    assert model_inputs() == expected_inputs
+    assert skill_block(native_args) in saved_user_texts()
+    print(f"PASS {term.mode} skill completion, model history after removal, reload, resume and browser", flush=True)
 
 
 def verify_reasoning(term):
