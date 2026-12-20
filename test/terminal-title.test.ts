@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { ToolCallArgumentsStream } from "@earendil-works/pi-ai/utils/streaming-json";
 import { hyperlink, truncateToWidth, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import slateUI from "../src/index.ts";
 import {
@@ -14,7 +15,13 @@ import {
 	readAppTitle,
 	type TerminalTitleConfig,
 } from "../src/terminal-title.ts";
-import { ToolActivity } from "../src/tool-activity.ts";
+import {
+	extractStreamingToolSummary,
+	extractThinkingHeading,
+	ThinkingHeadingScanner,
+	ToolActivity,
+	toolGroupLabel,
+} from "../src/tool-activity.ts";
 import { toolStepSummary } from "../src/tools.ts";
 
 test("step summaries share the transcript's explicit fields and script directives only", () => {
@@ -58,7 +65,7 @@ test("parseTerminalTitleConfig handles booleans, objects, and invalid fields", (
 	);
 });
 
-test("formatTerminalTitle enforces soft primary budgets and 80-cell cap across widths and layouts", () => {
+test("formatTerminalTitle enforces soft primary budgets, clause condensing, and 80-cell cap", () => {
 	const state = { kind: "summary" as const, text: "检查配置并运行集成测试" };
 	const anchor = "fix-oauth-refresh";
 	const actionFirst = formatTerminalTitle(state, anchor, {
@@ -73,13 +80,38 @@ test("formatTerminalTitle enforces soft primary budgets and 80-cell cap across w
 	assert.ok(visibleWidth(actionFirst) <= 80);
 	assert.ok(visibleWidth(contextFirst) <= 80);
 	assert.ok(visibleWidth(actionOnly) <= 80);
-	// Soft primary budget keeps both slots visible in 28-36 cell tabs.
-	assert.ok(actionFirst.startsWith("● 检查配置并运行集成… · fix-oauth-refresh"), actionFirst);
-	assert.ok(contextFirst.startsWith("● fix-oauth-ref… · 检查配置并运行集成测试"), contextFirst);
+	// Within the 44-cell soft tab budget, the full Chinese subtask title stays intact.
+	assert.equal(actionFirst, "● 检查配置并运行集成测试 · fix-oauth-refresh");
+	assert.equal(contextFirst, "● fix-oauth-refresh · 检查配置并运行集成测试");
 	assert.equal(actionOnly, "● 检查配置并运行集成测试");
-	for (const width of [20, 28, 36, 80]) {
-		assert.ok(visibleWidth(truncateToWidth(actionFirst, width, "…")) <= width);
-		assert.ok(visibleWidth(truncateToWidth(contextFirst, width, "…")) <= width);
+	// Longer multi-clause summaries condense at a natural clause boundary before falling back to hard clipping.
+	const longZh = formatTerminalTitle(
+		{ kind: "summary", text: "测量长会话中连续工具重绘开销，并核对脚本是否覆盖" },
+		anchor,
+		{ enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode" },
+	);
+	assert.equal(longZh, "● 测量长会话中连续工具重绘开销 · fix-oauth-refresh");
+	const longEn = formatTerminalTitle(
+		{ kind: "summary", text: "Update terminal title state machine and verify PTY scenarios" },
+		anchor,
+		{ enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode" },
+	);
+	assert.equal(longEn, "● Update terminal title state… · fix-oauth-refresh");
+	const longEnClause = formatTerminalTitle(
+		{ kind: "summary", text: "Check layout logic and verify every edge case" },
+		anchor,
+		{ enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode" },
+	);
+	assert.equal(longEnClause, "● Check layout logic · fix-oauth-refresh");
+	const longContextFirst = formatTerminalTitle(
+		{ kind: "summary", text: "检查配置并运行集成测试和端到端测试" },
+		"very-long-session-name-anchor",
+		{ enabled: true, layout: "context-first", persistOutcome: "all", glyphs: "unicode" },
+	);
+	assert.ok(longContextFirst.startsWith("● very-long-ses… · "), longContextFirst);
+	for (const width of [20, 28, 36, 44, 80]) {
+		assert.ok(visibleWidth(truncateToWidth(longZh, width, "…")) <= width);
+		assert.ok(visibleWidth(truncateToWidth(longContextFirst, width, "…")) <= width);
 	}
 	// Empty anchor drops the separator.
 	assert.equal(
@@ -161,7 +193,7 @@ function fixture(
 	} as unknown as ExtensionContext, { prefix, config });
 	const activity = new ToolActivity();
 	let thinking = false;
-	const sync = () => title.updateActivity({ phase: activity.phase, summary: activity.summary, thinking });
+	const sync = () => title.updateActivity({ phase: activity.phase, summary: activity.summary, group: activity.group, thinking });
 	function beginRun() {
 		title.onAgentStart();
 		sync();
@@ -237,7 +269,7 @@ test("parallel churn cannot postpone a long-running tool's title beyond the firs
 	assert.deepEqual(writes, ["● Running 3 tools · project", "● Running shell · project"]);
 });
 
-test("rapid annotated tool storm enforces 250ms minimum dwell to eliminate flashes", (t) => {
+test("rapid annotated tool storm enforces 3s minimum task dwell to eliminate flashes", (t) => {
 	const { beginRun, start, end, writes, tick } = fixture(t);
 	beginRun();
 	start("1", "bash", "Step 1");
@@ -248,21 +280,33 @@ test("rapid annotated tool storm enforces 250ms minimum dwell to eliminate flash
 	tick(80);
 	end("2", "bash");
 	start("3", "bash", "Step 3");
-	tick(89);
+	tick(2839);
 	assert.deepEqual(writes, ["● Step 1 · project"]);
 	tick(1);
 	assert.deepEqual(writes, ["● Step 1 · project", "● Step 3 · project"]);
 });
 
-test("state priority orders blocked > compacting > thinking > summary > phase > working > resting", (t) => {
+test("state priority orders blocked > compacting > latched task (glyph decoupled) > Thinking/phase/Working > resting", (t) => {
 	const { title, beginRun, start, setThinking, writes, tick } = fixture(t);
 	beginRun();
+	setThinking(true);
+	tick(100);
+	assert.equal(writes.at(-1), "◇ Thinking · project");
+
+	// First concrete task upgrades from Thinking immediately (0ms), keeping ◇ glyph while thinking.
 	start("a", "bash", "Build");
+	assert.equal(writes.at(-1), "◇ Build · project");
+
+	// Flipping thinking -> active uses 400ms glyph dwell and preserves the latched task text.
+	setThinking(false);
+	tick(399);
+	assert.equal(writes.at(-1), "◇ Build · project");
+	tick(1);
 	assert.equal(writes.at(-1), "● Build · project");
 
 	setThinking(true);
-	tick(250);
-	assert.equal(writes.at(-1), "◇ Thinking · project");
+	tick(400);
+	assert.equal(writes.at(-1), "◇ Build · project");
 
 	title.onCompactionStart();
 	tick(250);
@@ -277,10 +321,10 @@ test("state priority orders blocked > compacting > thinking > summary > phase > 
 	assert.equal(writes.at(-1), "↻ Compacting · project");
 
 	title.onCompactionEnd({ reason: "threshold", aborted: false });
-	assert.equal(writes.at(-1), "◇ Thinking · project");
+	assert.equal(writes.at(-1), "◇ Build · project");
 
 	setThinking(false);
-	tick(250);
+	tick(400);
 	assert.equal(writes.at(-1), "● Build · project");
 });
 
@@ -450,9 +494,19 @@ function createSlateHarness(options: { settings?: Record<string, unknown>; sessi
 		},
 	} as unknown as EditorTheme;
 	const keys = { getKeys: () => [], matches: () => false } as unknown as KeybindingsManager;
-	const theme = { name: "slate-dark", appearance: "dark", fg: (_c: string, s: string) => s };
+	const theme = {
+		name: "slate-dark",
+		appearance: "dark",
+		colors: {},
+		getColorMode: () => "truecolor",
+		fg: (_c: string, s: string) => s,
+		bg: (_c: string, s: string) => s,
+		bold: (s: string) => s,
+		style: (s: string) => s,
+	};
 	let sessionId = options.sessionId ?? "sess-1";
-	let lastHeader: { isWelcome?: boolean } | undefined;
+	let lastHeader: { isWelcome?: boolean; render?: (w: number) => string[] } | undefined;
+	let lastFooter: { render?: (w: number) => string[] } | undefined;
 	const ctx = {
 		mode: "tui",
 		cwd: "/tmp/project",
@@ -465,6 +519,7 @@ function createSlateHarness(options: { settings?: Record<string, unknown>; sessi
 			getEntries: () => [],
 			getEntry: () => undefined,
 			getLeafId: () => null,
+			buildContextEntries: () => [],
 		},
 		getContextUsage: () => undefined,
 		ui: {
@@ -479,10 +534,17 @@ function createSlateHarness(options: { settings?: Record<string, unknown>; sessi
 				inputListeners.add(listener);
 				return () => { inputListeners.delete(listener); };
 			},
-			setHeader(factory: (instance: TUI, th: unknown) => { isWelcome?: boolean }) {
+			setHeader(factory: (instance: TUI, th: unknown) => { isWelcome?: boolean; render?: (w: number) => string[] }) {
 				lastHeader = factory(tui, theme);
 			},
-			setFooter() {},
+			setFooter(factory: (instance: TUI, th: unknown, data: unknown) => { render?: (w: number) => string[] }) {
+				lastFooter = factory(tui, theme, {
+					getGitBranch: () => "",
+					onBranchChange: () => () => {},
+					getExtensionStatuses: () => new Map(),
+					getAvailableProviderCount: () => 1,
+				});
+			},
 			setTitle: (text: string) => terminal.setTitle(text),
 			setEditorComponent(factory: (instance: TUI, edTheme: EditorTheme, kb: KeybindingsManager) => unknown) {
 				factory(tui, editorTheme, keys);
@@ -509,6 +571,7 @@ function createSlateHarness(options: { settings?: Record<string, unknown>; sessi
 		sendInput,
 		setSessionId: (next: string) => { sessionId = next; },
 		get header() { return lastHeader; },
+		get footer() { return lastFooter; },
 		get inputListenerCount() { return inputListeners.size; },
 	};
 }
@@ -623,7 +686,16 @@ test("slateUI preserves resting error when earlier extension settles before sess
 		},
 	} as unknown as EditorTheme;
 	const keys = { getKeys: () => [], matches: () => false } as unknown as KeybindingsManager;
-	const theme = { name: "slate-dark", appearance: "dark", fg: (_c: string, s: string) => s };
+	const theme = {
+		name: "slate-dark",
+		appearance: "dark",
+		colors: {},
+		getColorMode: () => "truecolor",
+		fg: (_c: string, s: string) => s,
+		bg: (_c: string, s: string) => s,
+		bold: (s: string) => s,
+		style: (s: string) => s,
+	};
 	let sessionId = "sess-1";
 	const ctx = {
 		mode: "tui",
@@ -637,6 +709,7 @@ test("slateUI preserves resting error when earlier extension settles before sess
 			getEntries: () => [],
 			getEntry: () => undefined,
 			getLeafId: () => null,
+			buildContextEntries: () => [],
 		},
 		getContextUsage: () => undefined,
 		ui: {
@@ -767,87 +840,896 @@ test("persistOutcome none restores immediately on all outcomes", (t) => {
 	assert.equal(none.writes.at(-1), "π - project");
 });
 
-test("an active tool breaks the summary hold even while the fallback keeps changing", (t) => {
-	const { title, beginRun, start, end, writes, tick } = fixture(t);
+test("latched task stays visible across tool gaps, unannotated tools, and thinking switches", (t) => {
+	const { title, beginRun, start, end, setThinking, writes, tick } = fixture(t);
 	beginRun();
 	start("a", "edit", "Build");
+	assert.deepEqual(writes, ["● Build · project"]);
 	end("a", "edit");
 	tick(40);
 	start("long", "bash");
-	tick(40);
 	start("b", "read");
-	tick(170);
-	assert.deepEqual(writes, ["● Build · project", "● Running 2 tools · project"]);
+	tick(5000);
+	assert.deepEqual(writes, ["● Build · project"]);
+	setThinking(true);
+	tick(400);
+	assert.deepEqual(writes, ["● Build · project", "◇ Build · project"]);
+	end("long", "bash");
+	end("b", "read");
+	tick(5000);
+	assert.deepEqual(writes, ["● Build · project", "◇ Build · project"]);
 	title.restore();
 	tick(500);
-	assert.deepEqual(writes, ["● Build · project", "● Running 2 tools · project", "π - project"]);
+	assert.deepEqual(writes, ["● Build · project", "◇ Build · project", "π - project"]);
 });
 
-test("an explicit Working summary keeps the original deadline of an idle Working request", (t) => {
-	const { beginRun, start, end, writes, tick } = fixture(t);
+test("glyph flips do not reset labelSince so a new task updates on the original 3s dwell", (t) => {
+	const { beginRun, start, end, setThinking, writes, tick } = fixture(t);
 	beginRun();
-	start("a", "edit", "Build");
-	end("a", "edit");
-	tick(40);
-	start("b", "bash", "Working");
-	tick(209);
-	assert.deepEqual(writes, ["● Build · project"]);
-	tick(1);
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
-	tick(500);
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	start("a", "bash", "First task");
+	assert.deepEqual(writes, ["● First task · project"]);
+	end("a", "bash");
+	tick(2000);
+	setThinking(true);
+	tick(400); // glyph flips at t=2400; labelSince must remain t=0
+	assert.deepEqual(writes, ["● First task · project", "◇ First task · project"]);
+	start("b", "bash", "Second task");
+	tick(599); // t=2999
+	assert.deepEqual(writes, ["● First task · project", "◇ First task · project"]);
+	tick(1); // t=3000 -> switches immediately without waiting another 3s
+	assert.deepEqual(writes, ["● First task · project", "◇ First task · project", "◇ Second task · project"]);
 });
 
-test("a matching active fallback replaces a held summary immediately after the deadline", (t) => {
+test("explicit Working summary stays latched and matching fallback updates never rewrite", (t) => {
 	const { title, beginRun, start, end, writes, tick } = fixture(t);
 	beginRun();
-	start("a", "edit", "Build");
+	start("a", "edit", "Working");
 	end("a", "edit");
 	tick(500);
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	assert.deepEqual(writes, ["● Working · project"]);
 	title.updateActivity({ phase: "Working", summary: undefined });
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	assert.deepEqual(writes, ["● Working · project"]);
 });
 
-test("an idle Working request regains the summary hold when the matching tool finishes", (t) => {
-	const { beginRun, start, end, writes, tick } = fixture(t);
+test("group fallback persists across gaps, yields to active parallel phase, and clears on settle", (t) => {
+	const { title, beginRun, start, end, setThinking, writes, tick } = fixture(t);
+	assert.equal(toolGroupLabel("read"), "Exploring code");
+	assert.equal(toolGroupLabel("grep"), "Exploring code");
+	assert.equal(toolGroupLabel("edit"), "Editing files");
+	assert.equal(toolGroupLabel("write"), "Editing files");
+	assert.equal(toolGroupLabel("bash"), "Running shell");
+	assert.equal(toolGroupLabel("codemode"), "Running Code Mode");
+	assert.equal(toolGroupLabel("custom_plugin"), undefined);
+
 	beginRun();
-	start("a", "edit", "Build");
-	start("b", "bash", "Working");
-	end("a", "edit");
-	tick(40);
-	end("b", "bash");
-	tick(459);
-	assert.deepEqual(writes, ["● Build · project"]);
-	tick(1);
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	start("r1", "read");
+	tick(100);
+	assert.equal(writes.at(-1), "● Reading · project");
+	end("r1", "read");
+	tick(250);
+	assert.equal(writes.at(-1), "● Exploring code · project");
+	setThinking(true);
+	tick(400);
+	assert.equal(writes.at(-1), "◇ Exploring code · project");
+	// Active parallel phase wins over coarse group while tools run.
+	setThinking(false);
+	start("e1", "edit");
+	start("e2", "write");
+	tick(400);
+	assert.equal(writes.at(-1), "● Running 2 tools · project");
+	end("e1", "edit");
+	end("e2", "write");
+	tick(250);
+	assert.equal(writes.at(-1), "● Editing files · project");
+	// A concrete summary replaces group immediately (0ms) and is never overwritten by a later group.
+	start("b1", "bash", "Run checks");
+	assert.equal(writes.at(-1), "● Run checks · project");
+	end("b1", "bash");
+	start("r2", "read");
+	tick(3500);
+	assert.equal(writes.at(-1), "● Run checks · project");
+	end("r2", "read");
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✓ Done · project");
+	title.acknowledge();
+	assert.equal(writes.at(-1), "π - project");
 });
 
-test("promoting a visible phase to a same-text summary gets a fresh hold without rewriting", (t) => {
-	const { beginRun, start, end, writes, tick } = fixture(t);
-	beginRun();
-	start("a", "read");
-	tick(110);
-	end("a", "read");
-	start("b", "bash", "Reading");
-	end("b", "bash");
-	tick(499);
-	assert.deepEqual(writes, ["● Reading · project"]);
-	tick(1);
-	assert.deepEqual(writes, ["● Reading · project", "● Working · project"]);
+test("extractThinkingHeading selects latest standalone safe heading and rejects inline/private content", () => {
+	assert.equal(extractThinkingHeading("**Inspect"), "");
+	assert.equal(extractThinkingHeading("Plain prose without bold heading"), "");
+	// During streaming (complete=false), an unterminated trailing line cannot be confirmed standalone.
+	assert.equal(extractThinkingHeading("**Bold heading**", false), "");
+	assert.equal(extractThinkingHeading("**Bold heading**\n", false), "Bold heading");
+	assert.equal(extractThinkingHeading("**Bold heading**", true), "Bold heading");
+	assert.equal(extractThinkingHeading("**Bold heading** followed by prose\n", true), "");
+	assert.equal(extractThinkingHeading("**First heading**\nDetails\n**Second heading**"), "Second heading");
+	assert.equal(extractThinkingHeading("**Locating title state**\n**Checking src/terminal-title.ts**"), "Locating title state");
+	// Version numbers like v1.8.0 remain allowed while filenames are blocked.
+	assert.equal(extractThinkingHeading("**Checking v1.8.0 behavior**\n", false), "Checking v1.8.0 behavior");
+	assert.equal(extractThinkingHeading("**Checking v1.8.0.**\n", false), "Checking v1.8.0.");
+	assert.equal(extractThinkingHeading("**检查v1.8.0版本**\n", false), "检查v1.8.0版本");
+	assert.equal(extractThinkingHeading("**Thinking...**\n", false), "Thinking...");
+	assert.equal(extractThinkingHeading("**...loading state**\n", false), "...loading state");
+	assert.equal(extractThinkingHeading("**Tuning 2.5s dwell and 400ms glyph**\n", false), "Tuning 2.5s dwell and 400ms glyph");
+	// Long safe heading (>80 cells) passes full privacy check and is cleanly truncated to <= 80 cells.
+	const longSafe = "Reviewing layout alignment and checking typography spacing across multiple breakpoints and modes";
+	const longSafeResult = extractThinkingHeading(`**${longSafe}**\n`, false);
+	assert.ok(longSafeResult.length > 0 && visibleWidth(longSafeResult) <= 80, longSafeResult);
+	for (const unsafe of [
+		"The password is **EXAMPLE_VALUE** for this account.",
+		"**User** said **secret**",
+		"**Reading .env.local**",
+		"**Reviewing .env.production**",
+		"**Checking .env.local.bak**",
+		"**Reviewing ..env**",
+		"**Inspecting .eslintrc.cjs**",
+		"**Checking config.json.**",
+		"**Reviewing payroll.csv。**",
+		"**Reading config.json，继续检查**",
+		"**Checking config.json：下一步**",
+		"**Inspecting config.json、secrets.yaml**",
+		"**Checking (config.json)！**",
+		"**检查.env.local.**",
+		"**编辑.env.production文件**",
+		"**查看payroll.csv数据**",
+		"**Inspecting src\\private\\secrets**",
+		"**检查 \\\\内部服务器\\人事\\工资**",
+		"**Inspecting [config.json]**",
+		"**Inspecting {config.json}**",
+		"**Inspecting <config.json>**",
+		"**检查「config.json」配置**",
+		"**检查[.gitignore]规则**",
+		"**读取config.json**",
+		"**编辑.env文件**",
+		"**检查 /客户/合同**",
+		"**检查 src/内部合同**",
+		"**Reviewing .gitignore**",
+		"**Reading .gitconfig**",
+		"**检查--verbose参数**",
+		"**Reviewing customer data before sharing it with the team at private-contact@example.org**",
+		"**检查/etc/passwd**",
+		"**Checking /tmp**",
+		"**Check docs.pdf**",
+		"**Inspect --verbose output**",
+		"**Reading /etc/hosts**",
+		"**Updating terminal-title.ts**",
+		"**Checking api.test.ts**",
+		"**Editing .env file**",
+		"**Fetching https://example.com/secret**",
+		"**Passing --token=abc**",
+		"**API_KEY=secret**",
+		"**Email user@example.org**",
+		"**A**",
+	]) {
+		assert.equal(extractThinkingHeading(unsafe), "", unsafe);
+		assert.equal(extractThinkingHeading(unsafe + "\n", false), "", unsafe);
+	}
+	// Verify long email heading never leaks even under action-only layout.
+	const emailCandidate = extractThinkingHeading(
+		"**Reviewing customer data before sharing it with the team at private-contact@example.org**\n",
+		false,
+	);
+	assert.equal(emailCandidate, "");
 });
 
-test("demoting a visible summary to a same-text phase releases its hold", (t) => {
-	const { beginRun, start, end, writes, tick } = fixture(t);
+test("extractStreamingToolSummary waits for complete summary line and never reads unclosed fields", () => {
+	// Partial shell header without newline is ignored during delta streaming.
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: 检查终" }, false), "");
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: 检查终端标题\nnpm test" }, false), "检查终端标题");
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: 检查终端标题" }, true), "检查终端标题");
+	// Un-terminated credential header waits until newline, then credential filter rejects it.
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: https://user:EXAMPLE" }, false), "");
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: https://user:EXAMPLE@example.invalid\necho 1" }, false), "");
+	// Codemode respects optional leading @options directive.
+	assert.equal(
+		extractStreamingToolSummary("codemode", { code: "// @options: {}\n// Summary: 核对" }, false),
+		"",
+	);
+	assert.equal(
+		extractStreamingToolSummary("codemode", { code: "// @options: {}\n// Summary: 核对工具渲染\nreturn 1;" }, false),
+		"核对工具渲染",
+	);
+	// Explicit description/summary always waits for toolcall_end, even when multiple keys exist
+	// or when command already contains a newline-terminated header.
+	assert.equal(extractStreamingToolSummary("bash", { description: "Run te" }, false), "");
+	assert.equal(extractStreamingToolSummary("bash", { prompt: "text", description: "https://user:EXAMPLE" }, false), "");
+	assert.equal(extractStreamingToolSummary("bash", { description: "Run tests", command: "npm" }, false), "");
+	assert.equal(
+		extractStreamingToolSummary("bash", { command: "# Summary: Safe\necho 1", description: "https://user:EXAMPLE" }, false),
+		"",
+	);
+	assert.equal(extractStreamingToolSummary("bash", { description: "Run tests" }, true), "Run tests");
+	assert.equal(extractStreamingToolSummary("bash", { summary: "Check build" }, true), "Check build");
+	// Credential patterns are filtered.
+	assert.equal(extractStreamingToolSummary("bash", { command: "# Summary: Send Bearer secret\necho ok" }, false), "");
+	assert.equal(extractStreamingToolSummary("bash", null, false), "");
+});
+
+test("ToolCallArgumentsStream split credentials never leak into any terminal title write", async () => {
+	const h = createSlateHarness({ settings: { terminalTitle: true } });
+	await h.emit("session_start", { reason: "startup" });
+	await h.emit("agent_start");
+	const stream = new ToolCallArgumentsStream();
+	const part1 = stream.append('{"prompt":"text","description":"https://user:EXAMPLE');
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: part1 }] },
+		assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0 },
+	});
+	const part2 = stream.append('@example.invalid"}');
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: part2 }] },
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: { type: "toolCall", name: "bash", arguments: part2 } },
+	});
+	for (const write of h.writes) {
+		assert.ok(!write.includes("EXAMPLE"), write);
+		assert.ok(!write.includes("user:"), write);
+		assert.ok(!write.includes("https://"), write);
+	}
+	await h.emit("session_shutdown");
+});
+
+test("ThinkingHeadingScanner scans incrementally across chunk splits and avoids quadratic backtracking", () => {
+	const scanner = new ThinkingHeadingScanner();
+	const chunks = ["**Lo", "cating ", "title**", "\n"];
+	let acc = "";
+	const results: string[] = [];
+	for (const chunk of chunks) {
+		acc += chunk;
+		results.push(scanner.push(0, acc, false));
+	}
+	assert.deepEqual(results, ["", "", "", "Locating title"]);
+
+	// Inline bold split across chunks never matches even after newline.
+	scanner.reset();
+	assert.equal(scanner.push(0, "**Inline**", false), "");
+	assert.equal(scanner.push(0, "**Inline** prose\n", false), "");
+
+	// Final heading without trailing newline is picked up on thinking_end (complete=true).
+	scanner.reset();
+	assert.equal(scanner.push(0, "**Final step**", false), "");
+	assert.equal(scanner.push(0, "**Final step**", true), "Final step");
+
+	// Long newline-only input must stay linear and fast (no quadratic regex stall).
+	const longInput = "\n".repeat(16000) + "**Heading";
+	const t0 = performance.now();
+	assert.equal(extractThinkingHeading(longInput, false), "");
+	scanner.reset();
+	assert.equal(scanner.push(0, longInput, false), "");
+	const elapsed = performance.now() - t0;
+	assert.ok(elapsed < 50, `Expected linear scan under 50ms, took ${elapsed.toFixed(1)}ms`);
+
+	// Deterministic O(N) scan-count check on 4000 x 5-char deltas without newline.
+	const singleLineScanner = new ThinkingHeadingScanner();
+	let singleAcc = "";
+	const originalIndexOf = String.prototype.indexOf;
+	let scannedChars = 0;
+	String.prototype.indexOf = function (search: string, from = 0) {
+		if (search === "\n") scannedChars += Math.max(0, this.length - from);
+		return originalIndexOf.call(this, search, from);
+	};
+	try {
+		for (let i = 0; i < 4000; i++) {
+			singleAcc += "abcde";
+			assert.equal(singleLineScanner.push(0, singleAcc, false), "");
+		}
+		assert.equal(scannedChars, singleAcc.length, `expected linear ${singleAcc.length} chars scanned, got ${scannedChars}`);
+		// A normal heading after an overlong line (>256 chars) is still recognized.
+		singleAcc += "\n**Recovered after long line**\n";
+		assert.equal(singleLineScanner.push(0, singleAcc, false), "Recovered after long line");
+	} finally {
+		String.prototype.indexOf = originalIndexOf;
+	}
+});
+
+test("ThinkingHeadingScanner preserves real line boundaries across hide/unhide, CRLF, thinking_end, and block switches", () => {
+	const sc = new ThinkingHeadingScanner();
+	// Hidden mid-line text must discard the rest of that line after unhide until the next newline.
+	const hiddenPrefix = "The password is ";
+	sc.skip(0, hiddenPrefix, false);
+	assert.equal(sc.push(0, hiddenPrefix + "**EXAMPLE_VALUE**\n", false), "");
+	assert.equal(sc.push(0, hiddenPrefix + "**EXAMPLE_VALUE**\n**Next safe heading**\n", false), "Next safe heading");
+
+	// Hidden mid-line text followed by thinking_end without newline must also discard.
+	sc.reset();
+	sc.skip(0, hiddenPrefix, false);
+	assert.equal(sc.push(0, hiddenPrefix + "**EXAMPLE_VALUE**", true), "");
+
+	// Hidden block ending cleanly at LF allows the very next complete heading line.
+	sc.reset();
+	const hiddenComplete = "**Hidden heading**\n";
+	sc.skip(0, hiddenComplete, false);
+	assert.equal(sc.push(0, hiddenComplete + "**Next safe heading**\n", false), "Next safe heading");
+
+	// CRLF complete ending and split CR/LF across hide boundary.
+	sc.reset();
+	const hiddenCrlf = "**Hidden heading**\r\n";
+	sc.skip(0, hiddenCrlf, false);
+	assert.equal(sc.push(0, hiddenCrlf + "**Next safe heading**\r\n", false), "Next safe heading");
+
+	sc.reset();
+	const hiddenCr = "The password is \r";
+	sc.skip(0, hiddenCr, false);
+	assert.equal(sc.push(0, hiddenCr + "\n**After split CRLF**\r\n", false), "After split CRLF");
+
+	// Switching to a new contentIndex resets skipUntilNewline cleanly.
+	sc.reset();
+	sc.skip(0, "The password is ", false);
+	assert.equal(sc.push(1, "**Block one heading**\n", false), "Block one heading");
+	sc.reset();
+	sc.skip(0, "The password is ", false);
+	assert.equal(sc.push(1, "**Block one final**", true), "Block one final");
+
+	// Hidden long line without newline stays O(N) after unhide.
+	sc.reset();
+	const longHidden = "x".repeat(20000);
+	sc.skip(0, longHidden, false);
+	const origIndexOf = String.prototype.indexOf;
+	let scanned = 0;
+	String.prototype.indexOf = function (search: string, from = 0) {
+		if (search === "\n") scanned += Math.max(0, this.length - from);
+		return origIndexOf.call(this, search, from);
+	};
+	try {
+		assert.equal(sc.push(0, longHidden + "**Inline tail**\n", false), "");
+		assert.equal(scanned, "**Inline tail**\n".length);
+	} finally {
+		String.prototype.indexOf = origIndexOf;
+	}
+});
+
+test("ThinkingHeadingScanner preserves per-contentIndex cursors and never rescans shrunk hidden blocks", () => {
+	const sc = new ThinkingHeadingScanner();
+	// Interleaved contentIndex blocks must retain independent cursors and skip state.
+	sc.skip(0, "**EXAMPLE_VALUE**\n", false);
+	sc.skip(1, "ordinary note\n", false);
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**\nordinary text\n", false), "");
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**\nordinary text\n**Safe block 0**\n", false), "Safe block 0");
+	assert.equal(sc.push(1, "ordinary note\n**Safe block 1**\n", false), "Safe block 1");
+
+	// Interleaved cross-hide half-line must still discard until newline on block 0.
+	sc.reset();
+	sc.skip(0, "The password is ", false);
+	sc.skip(1, "**Other hidden**\n", false);
+	assert.equal(sc.push(0, "The password is **EXAMPLE_VALUE**\n", false), "");
+	assert.equal(sc.push(0, "The password is **EXAMPLE_VALUE**\n**Recovered 0**\n", false), "Recovered 0");
+
+	// Interleaved scanning across two blocks stays strictly O(N).
+	sc.reset();
+	let acc0 = "";
+	let acc1 = "";
+	const origIndexOf = String.prototype.indexOf;
+	let scannedChars = 0;
+	String.prototype.indexOf = function (search: string, from = 0) {
+		if (search === "\n") scannedChars += Math.max(0, this.length - from);
+		return origIndexOf.call(this, search, from);
+	};
+	try {
+		for (let i = 0; i < 2000; i++) {
+			acc0 += "abcde";
+			assert.equal(sc.push(0, acc0, false), "");
+			acc1 += "fghij";
+			assert.equal(sc.push(1, acc1, false), "");
+		}
+		assert.equal(scannedChars, acc0.length + acc1.length);
+	} finally {
+		String.prototype.indexOf = origIndexOf;
+	}
+
+	// Shrunk text on thinking_end (e.g., openai-responses-shared.js assigning summary) must not rescan hidden content.
+	sc.reset();
+	sc.skip(0, "**EXAMPLE_VALUE**\n\n", false);
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**", true), "");
+
+	// Mid-stream shrink ending with newline rejects the shrunk prefix and still accepts genuinely new lines.
+	sc.reset();
+	sc.skip(0, "**EXAMPLE_VALUE**\n\n", false);
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**\n", false), "");
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**\n**Safe after shrink**\n", false), "Safe after shrink");
+
+	// Mid-stream shrink NOT ending with newline discards the crossed line tail until next newline.
+	sc.reset();
+	sc.skip(0, "**EXAMPLE_VALUE**\n\n", false);
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE**", false), "");
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE****INLINE**\n", false), "");
+	assert.equal(sc.push(0, "**EXAMPLE_VALUE****INLINE**\n**Safe after partial shrink**\n", false), "Safe after partial shrink");
+
+	// Control: never-hidden block keeps normal behavior when shrunk on thinking_end.
+	sc.reset();
+	assert.equal(sc.push(0, "**Normal heading**\n\n", false), "Normal heading");
+	assert.equal(sc.push(0, "**Normal heading**", true), "Normal heading");
+
+	// After reset(), the same contentIndex is cleanly reusable for a new message.
+	sc.reset();
+	sc.skip(0, "**EXAMPLE_VALUE**\n\n", false);
+	sc.reset();
+	assert.equal(sc.push(0, "**Fresh message heading**\n", false), "Fresh message heading");
+});
+
+test("slateUI never leaks interleaved or shrunk hidden thinking blocks and recovers cleanly", async () => {
+	const settings: Record<string, unknown> = { terminalTitle: true, hideThinkingBlock: false };
+	const h = createSlateHarness({ settings });
+	await h.emit("session_start", { reason: "startup" });
+	await h.emit("agent_start");
+	await h.emit("message_start", { message: { role: "assistant" } });
+
+	// Hide thinking while block 0 and block 1 receive interleaved content.
+	settings.hideThinkingBlock = true;
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**EXAMPLE_VALUE**\n\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	await h.emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "**EXAMPLE_VALUE**\n\n" },
+				{ type: "thinking", thinking: "ordinary note\n" },
+			],
+		},
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 1 },
+	});
+
+	// Unhide and deliver continuation on block 0 + shrunk thinking_end on block 0.
+	settings.hideThinkingBlock = false;
+	h.footer?.render?.(120);
+	await h.emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "**EXAMPLE_VALUE**\n\nordinary text\n" },
+				{ type: "thinking", thinking: "ordinary note\n" },
+			],
+		},
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	await h.emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "**EXAMPLE_VALUE**" },
+				{ type: "thinking", thinking: "ordinary note\n" },
+			],
+		},
+		assistantMessageEvent: { type: "thinking_end", contentIndex: 0 },
+	});
+	for (const w of h.writes) assert.ok(!w.includes("EXAMPLE_VALUE"), w);
+
+	// New safe heading on block 1 displays cleanly.
+	await h.emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "**EXAMPLE_VALUE**" },
+				{ type: "thinking", thinking: "ordinary note\n**Recovered block 1**\n" },
+			],
+		},
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 1 },
+	});
+	assert.equal(h.writes.at(-1), "◇ Recovered block 1 · EarlySession");
+
+	// Next turn resets scanner and reuses contentIndex 0 cleanly.
+	await h.emit("agent_settled", { aborted: false });
+	await h.emit("agent_start");
+	await h.emit("message_start", { message: { role: "assistant" } });
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Fresh message**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(h.writes.at(-1), "◇ Fresh message · EarlySession");
+	await h.emit("session_shutdown");
+});
+
+test("glyph timer flips independently from pending 3s task dwell and never overwrites urgent states", (t) => {
+	const { title, beginRun, start, end, setThinking, writes, tick } = fixture(t);
 	beginRun();
-	start("a", "bash", "Reading");
-	start("b", "read");
+	setThinking(true);
+	tick(100);
+	// t = 100: show ◇ Check layout (labelSince=100, since=100).
+	start("a", "bash", "Check layout");
+	assert.equal(writes.at(-1), "◇ Check layout · project");
+
+	// At +200ms (t=300): thinking ends AND new summary arrives -> glyph must flip at +400ms (t=500),
+	// NOT stay stuck on ◇ until t=3100.
+	tick(200);
+	setThinking(false);
 	end("a", "bash");
-	end("b", "read");
-	tick(249);
-	assert.deepEqual(writes, ["● Reading · project"]);
+	start("b", "bash", "Run tests");
+	tick(199);
+	assert.equal(writes.at(-1), "◇ Check layout · project");
 	tick(1);
-	assert.deepEqual(writes, ["● Reading · project", "● Working · project"]);
+	assert.equal(writes.at(-1), "● Check layout · project");
+
+	// Settling at +2200ms (t=2300) emits Done immediately; stale 3s task timer must NOT overwrite Done.
+	tick(1800);
+	end("b", "bash");
+	title.onAssistantMessageEnd("stop");
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✓ Done · project");
+	tick(3000);
+	assert.equal(writes.at(-1), "✓ Done · project");
+
+	// Staying running past 3s updates the text cleanly after the independent glyph flip.
+	beginRun();
+	setThinking(true);
+	start("c", "bash", "Check layout");
+	assert.equal(writes.at(-1), "◇ Check layout · project");
+	tick(200);
+	setThinking(false);
+	end("c", "bash");
+	start("d", "bash", "Run tests");
+	tick(200); // t=400
+	assert.equal(writes.at(-1), "● Check layout · project");
+	tick(2599); // t=2999
+	assert.equal(writes.at(-1), "● Check layout · project");
+	tick(1); // t=3000
+	assert.equal(writes.at(-1), "● Run tests · project");
+
+	// Confirm prompt during pending 3s task switch is never overwritten by the expired timer.
+	tick(1000);
+	setThinking(true);
+	end("d", "bash");
+	start("e", "bash", "Verify output");
+	assert.equal(writes.at(-1), "◇ Run tests · project");
+	tick(500);
+	title.onPromptStart({ kind: "confirm", title: "Allow?" });
+	assert.equal(writes.at(-1), "◆ Confirm · project");
+	tick(5000);
+	assert.equal(writes.at(-1), "◆ Confirm · project");
+});
+
+test("text expiring before glyph still respects 400ms glyph dwell and urgent interruption", (t) => {
+	const { title, beginRun, start, end, setThinking, writes, tick } = fixture(t);
+	beginRun();
+	start("a", "bash", "Task A");
+	assert.equal(writes.at(-1), "● Task A · project");
+
+	// t=4000: glyph flips immediately to ◇ on Task A (glyphSince=4000, labelSince=0).
+	tick(4000);
+	setThinking(true);
+	assert.equal(writes.at(-1), "◇ Task A · project");
+
+	// t=4010: thinking ends AND Task B arrives -> textDue=4110 (coalesce 100ms), glyphDue=4400.
+	tick(10);
+	setThinking(false);
+	end("a", "bash");
+	start("b", "bash", "Task B");
+	tick(99); // t=4109
+	assert.equal(writes.at(-1), "◇ Task A · project");
+	tick(1); // t=4110: text updates to Task B, glyph MUST remain ◇!
+	assert.equal(writes.at(-1), "◇ Task B · project");
+	tick(289); // t=4399
+	assert.equal(writes.at(-1), "◇ Task B · project");
+	tick(1); // t=4400: glyph flips to ●!
+	assert.equal(writes.at(-1), "● Task B · project");
+
+	// Urgent Done during pending glyph timer is never overwritten by the expired glyph timer.
+	tick(4000);
+	setThinking(true);
+	assert.equal(writes.at(-1), "◇ Task B · project");
+	tick(10);
+	setThinking(false);
+	end("b", "bash");
+	start("c", "bash", "Task C");
+	tick(100); // text updates to ◇ Task C; glyphTimer still pending for +290ms
+	assert.equal(writes.at(-1), "◇ Task C · project");
+	tick(90);
+	end("c", "bash");
+	title.onAssistantMessageEnd("stop");
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✓ Done · project");
+	tick(1000);
+	assert.equal(writes.at(-1), "✓ Done · project");
+});
+
+test("clearThinkingHeading removes displayed thinking title even while an explicit summary is queued", (t) => {
+	const { title, setThinking, beginRun, writes, tick } = fixture(t);
+	beginRun();
+	setThinking(true);
+	title.onThinkingHeading("Locating title state");
+	assert.equal(writes.at(-1), "◇ Locating title state · project");
+
+	// Summary arrives at t=200ms and is queued behind 3s task dwell (latchedTask.source === "summary",
+	// while shown.source === "thinking").
+	tick(200);
+	title.onStreamingSummary("Run checks");
+	assert.equal(writes.at(-1), "◇ Locating title state · project");
+
+	// Dynamic hide fires at t=300ms: must immediately replace old thinking title with the safe summary
+	// and never re-emit the old thinking title on any later glyph/text timer.
+	tick(100);
+	setThinking(false);
+	title.clearThinkingHeading();
+	assert.equal(writes.at(-1), "● Run checks · project");
+	const count = writes.length;
+	tick(5000);
+	assert.equal(writes.length, count);
+	assert.ok(!writes.slice(-1)[0].includes("Locating title state"));
+});
+
+test("slateUI hides thinking heading on live visibility toggle without any new delta and restores on show", async () => {
+	const settings: Record<string, unknown> = { terminalTitle: true, hideThinkingBlock: false };
+	const h = createSlateHarness({ settings });
+	await h.emit("session_start", { reason: "startup" });
+	await h.emit("agent_start");
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(h.writes.at(-1), "◇ Locating title state · EarlySession");
+
+	// Toggle hideThinkingBlock WITHOUT any new message_update/delta; footer render picks it up immediately.
+	settings.hideThinkingBlock = true;
+	h.footer?.render?.(120);
+	assert.equal(h.writes.at(-1), "◇ Thinking · EarlySession");
+
+	// Re-show thinking and verify a new standalone heading appears again cleanly.
+	settings.hideThinkingBlock = false;
+	h.footer?.render?.(120);
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n**Second safe step**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(h.writes.at(-1), "◇ Second safe step · EarlySession");
+	await h.emit("session_shutdown");
+});
+
+test("slateUI preserves runtime hide state even when merged project settings stay hideThinkingBlock=false", async () => {
+	// Simulate a trusted project .pi/settings.json holding hideThinkingBlock=false while the user
+	// hides thinking live via Ctrl+T (Pi sets AssistantMessageComponent.hideThinkingBlock=true,
+	// while pi.getSettings().hideThinkingBlock remains false).
+	const { AssistantMessageComponent } = await import("@earendil-works/pi-coding-agent");
+	const { Container } = await import("@earendil-works/pi-tui");
+	const timings: unknown[] = [];
+	type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+	const handlers = new Map<string, Handler[]>();
+	const settings: Record<string, unknown> = { terminalTitle: true, hideThinkingBlock: false };
+	const pi = {
+		on(event: string, handler: Handler) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+		registerToolRenderer() {},
+		registerEntryRenderer() {},
+		registerCommand() {},
+		appendEntry(type: string, data: unknown) {
+			if (type === "pi-slate-ui:thinking-duration") timings.push(data);
+		},
+		getSettings: () => settings,
+		getThinkingLevel: () => "off",
+	} as unknown as ExtensionAPI;
+	slateUI(pi);
+
+	const writes: string[] = [];
+	const terminal = { setTitle: (text: string) => { writes.push(text); } };
+	const theme = {
+		name: "slate-dark",
+		appearance: "dark",
+		colors: {},
+		getColorMode: () => "truecolor",
+		fg: (_c: string, s: string) => s,
+		bg: (_c: string, s: string) => s,
+		bold: (s: string) => s,
+		style: (s: string) => s,
+	};
+	const root = new Container();
+	const headerBox = new Container();
+	const chatBox = new Container();
+	root.addChild(headerBox);
+	root.addChild(new Container());
+	root.addChild(chatBox);
+	const tui = { terminal, mode: "fullscreen", children: [root], requestRender() {}, invalidate() {} } as unknown as TUI;
+	const editorTheme = {
+		borderColor: (s: string) => s,
+		selectList: {
+			selectedPrefix: (s: string) => s, selectedText: (s: string) => s,
+			description: (s: string) => s, scrollInfo: (s: string) => s, noMatch: (s: string) => s,
+		},
+	} as unknown as EditorTheme;
+	const keys = { getKeys: () => [], matches: () => false } as unknown as KeybindingsManager;
+	let headerComp: { render?: (w: number) => string[] } | undefined;
+	let footerComp: { render?: (w: number) => string[] } | undefined;
+	const ctx = {
+		mode: "tui",
+		cwd: "/tmp/project",
+		model: undefined,
+		sessionManager: {
+			getSessionId: () => "sess-proj",
+			getSessionName: () => "ProjSession",
+			getCwd: () => "/tmp/project",
+			getBranch: () => [],
+			getEntries: () => [],
+			getEntry: () => undefined,
+			getLeafId: () => null,
+			buildContextEntries: () => [],
+		},
+		getContextUsage: () => undefined,
+		ui: {
+			theme,
+			getTheme: () => theme,
+			setTheme: () => ({ success: true }),
+			setWorkingIndicator() {},
+			setWorkingMessage() {},
+			setHiddenThinkingLabel() {},
+			addAutocompleteProvider() {},
+			onTerminalInput: () => () => {},
+			setHeader(factory: (instance: TUI, th: unknown) => { render?: (w: number) => string[] }) {
+				headerComp = factory(tui, theme);
+				headerBox.addChild(headerComp as never);
+			},
+			setFooter(factory: (instance: TUI, th: unknown, data: unknown) => { render?: (w: number) => string[] }) {
+				footerComp = factory(tui, theme, {
+					getGitBranch: () => "", onBranchChange: () => () => {},
+					getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1,
+				});
+			},
+			setTitle: (text: string) => terminal.setTitle(text),
+			setEditorComponent(factory: (instance: TUI, edTheme: EditorTheme, kb: KeybindingsManager) => unknown) {
+				factory(tui, editorTheme, keys);
+			},
+		},
+	} as unknown as ExtensionContext;
+	const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+		for (const handler of handlers.get(event) ?? []) await handler({ type: event, ...payload }, ctx);
+	};
+
+	await emit("session_start", { reason: "startup" });
+	await emit("agent_start");
+	const assistantComp = new AssistantMessageComponent(undefined, false);
+	chatBox.addChild(assistantComp);
+	await emit("message_start", { message: { role: "assistant" } });
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(writes.at(-1), "◇ Locating title state · ProjSession");
+
+	// Runtime Ctrl+T hides thinking while merged project setting stays false.
+	assistantComp.setHideThinkingBlock(true);
+	assert.equal(writes.at(-1), "◇ Thinking · ProjSession");
+
+	// Rerendering header/footer and streaming another heading into the SAME block must NOT leak it!
+	headerComp?.render?.(100);
+	footerComp?.render?.(100);
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n**Reviewing cost plan**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	for (const w of writes) assert.ok(!w.includes("Reviewing cost plan"), w);
+	assert.equal(writes.at(-1), "◇ Thinking · ProjSession");
+
+	// /new preserves runtime hide state when persisted settings did not change.
+	await emit("agent_settled", { aborted: false });
+	await emit("session_start", { reason: "new" });
+	await emit("agent_start");
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Still hidden step**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	for (const w of writes) assert.ok(!w.includes("Still hidden step"), w);
+
+	// Active unhide via runtime toggle shows headings again, while cross-hide inline bold never leaks.
+	const assistantComp2 = new AssistantMessageComponent(undefined, true);
+	chatBox.children.length = 0;
+	chatBox.addChild(assistantComp2);
+	await emit("message_start", { message: { role: "assistant" } });
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "The password is " }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assistantComp2.setHideThinkingBlock(false);
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "The password is **EXAMPLE_VALUE**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	for (const w of writes) assert.ok(!w.includes("EXAMPLE_VALUE"), w);
+	await emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "The password is **EXAMPLE_VALUE**\n**Final visible step**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(writes.at(-1), "◇ Final visible step · ProjSession");
+	await emit("session_shutdown");
+});
+
+test("cold-start thinking heading fills before summary and never overwrites explicit summary", (t) => {
+	const { title, beginRun, start, end, setThinking, writes, tick } = fixture(t);
+	beginRun();
+	setThinking(true);
+	tick(100);
+	assert.equal(writes.at(-1), "◇ Thinking · project");
+	title.onThinkingHeading("Locating title state");
+	assert.equal(writes.at(-1), "◇ Locating title state · project");
+	tick(3000);
+	title.onThinkingHeading("Updating dwell logic");
+	tick(100);
+	assert.equal(writes.at(-1), "◇ Updating dwell logic · project");
+	// Streaming explicit summary replaces the cold-start thinking heading after dwell.
+	title.onStreamingSummary("检查终端标题状态机");
+	tick(2999);
+	assert.equal(writes.at(-1), "◇ Updating dwell logic · project");
+	tick(1);
+	assert.equal(writes.at(-1), "◇ 检查终端标题状态机 · project");
+	// Later thinking headings never overwrite an explicit summary in the same run.
+	start("b1", "bash", "检查终端标题状态机");
+	end("b1", "bash");
+	tick(5000);
+	title.onThinkingHeading("Finalizing response");
+	tick(5000);
+	assert.equal(writes.at(-1), "◇ 检查终端标题状态机 · project");
+});
+
+test("slateUI wires message_update streaming headings, respects hideThinkingBlock, and skips after summary", async () => {
+	const settings: Record<string, unknown> = { terminalTitle: true, hideThinkingBlock: false };
+	const h = createSlateHarness({ settings });
+	await h.emit("session_start", { reason: "startup" });
+	await h.emit("agent_start");
+	// Mock message without content array does not throw.
+	await h.emit("message_update", {
+		message: { role: "assistant", stopReason: "stop" },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	// Standalone bold heading line terminated by newline shows up.
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Analyzing layout**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(h.writes.at(-1), "◇ Analyzing layout · EarlySession");
+	// Toggling hideThinkingBlock on mid-turn clears any active thinking heading back to generic Thinking.
+	settings.hideThinkingBlock = true;
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Analyzing layout**\n**Secret step**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.ok(!h.writes.at(-1)?.includes("Secret step"), h.writes.at(-1));
+	assert.ok(!h.writes.at(-1)?.includes("Analyzing layout"), h.writes.at(-1));
+
+	// Once an explicit summary is latched, subsequent thinking_delta never reads thinking text.
+	settings.hideThinkingBlock = false;
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: "# Summary: 运行检查\nnpm run check" } }] },
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: { type: "toolCall", name: "bash", arguments: { command: "# Summary: 运行检查\nnpm run check" } } },
+	});
+	let thinkingReads = 0;
+	const spyPart = {
+		type: "thinking",
+		get thinking() {
+			thinkingReads++;
+			return "**Should not be scanned**\n";
+		},
+	};
+	await h.emit("message_update", {
+		message: { role: "assistant", content: [spyPart] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.equal(thinkingReads, 0);
+	await h.emit("session_shutdown");
+
+	// hideThinkingBlock=true from startup never exposes thinking headings at all.
+	const hidden = createSlateHarness({ settings: { terminalTitle: true, hideThinkingBlock: true } });
+	await hidden.emit("session_start", { reason: "startup" });
+	await hidden.emit("agent_start");
+	await hidden.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Private thought**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	await hidden.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Private thought**\n" }] },
+		assistantMessageEvent: { type: "thinking_end", contentIndex: 0 },
+	});
+	for (const write of hidden.writes) assert.ok(!write.includes("Private thought"), write);
+	await hidden.emit("session_shutdown");
+
+	// Disabled mode emits nothing on streaming updates.
+	const disabled = createSlateHarness({ settings: { terminalTitle: false } });
+	await disabled.emit("session_start", { reason: "startup" });
+	await disabled.emit("agent_start");
+	await disabled.emit("message_update", {
+		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Analyzing layout**\n" }] },
+		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
+	});
+	assert.deepEqual(disabled.writes, []);
+	await disabled.emit("session_shutdown");
 });
 
 test("parallel siblings keep the oldest active summary and skip superseded updates", (t) => {
@@ -860,17 +1742,18 @@ test("parallel siblings keep the oldest active summary and skip superseded updat
 	tick(250);
 	assert.deepEqual(writes, ["● Build · project"]);
 	end("b", "bash");
+	tick(2750);
 	assert.deepEqual(writes, ["● Build · project", "● Test · project"]);
 	tick(99);
 	start("d", "edit", "Stale");
 	end("c", "bash");
 	end("d", "edit");
-	tick(120);
-	assert.deepEqual(writes, ["● Build · project", "● Test · project"]);
+	tick(3500);
+	assert.deepEqual(writes, ["● Build · project", "● Test · project", "● Stale · project"]);
 	title.restore();
 	title.restore();
 	tick(1000);
-	assert.deepEqual(writes, ["● Build · project", "● Test · project", "π - project"]);
+	assert.deepEqual(writes, ["● Build · project", "● Test · project", "● Stale · project", "π - project"]);
 });
 
 for (const [id, first, remaining] of [["", "Short", "Long"], ["shared", "Long", "Short"]]) {
@@ -882,7 +1765,7 @@ for (const [id, first, remaining] of [["", "Short", "Long"], ["shared", "Long", 
 		assert.equal(activity.phase, "Running 2 tools");
 		activity.result({ toolCallId: id, toolName: "bash", input: { summary: first }, content: [] });
 		end(id, "bash");
-		tick(600);
+		tick(3000);
 		assert.equal(activity.phase, "Running shell");
 		assert.equal(writes.at(-1), `● ${remaining} · project`);
 		end(id, "bash");
@@ -952,8 +1835,9 @@ test("nested summaries respect the parent and cannot outlive it", (t) => {
 	end("parent", "codemode");
 	start("late", "bash", "Stale", "child");
 	assert.equal(activity.summary, undefined);
-	tick(600);
-	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	tick(3500);
+	// Build stays latched after parent ends; late grandchild is ignored.
+	assert.deepEqual(writes, ["● Build · project"]);
 });
 
 test("a grandchild ending after its parent cannot mask the next nested summary", (t) => {
@@ -966,7 +1850,7 @@ test("a grandchild ending after its parent cannot mask the next nested summary",
 	tick(250);
 	end("grandchild", "bash", "child");
 	start("next", "bash", "New", "root");
-	tick(250);
+	tick(3000);
 	assert.equal(activity.phase, "Running Code Mode");
 	assert.deepEqual(writes, ["● Old · project", "● New · project"]);
 });
@@ -980,7 +1864,7 @@ test("a large burst of unlabelled children keeps the first readable summary unti
 	start("b", "bash", "Second", "root");
 	tick(250);
 	end("a", "bash", "root");
-	tick(250);
+	tick(3000);
 	assert.deepEqual(writes, ["● First · project", "● Second · project"]);
 	end("root", "codemode");
 	assert.equal(activity.summary, undefined);
@@ -1081,7 +1965,7 @@ test("a delayed rename during a summary hold cannot prevent restoration", (t) =>
 	assert.equal(writes.at(-1), "π - New name - project");
 });
 
-test("brief summaries survive tool gaps, settlement cancels pending writes, and renames survive restoration", (t) => {
+test("brief summaries stay latched across tool gaps, settlement cancels pending writes, and renames survive restoration", (t) => {
 	const { title, beginRun, start, end, writes, tick, rename } = fixture(t);
 	title.restore();
 	tick(1000);
@@ -1089,11 +1973,9 @@ test("brief summaries survive tool gaps, settlement cancels pending writes, and 
 	beginRun();
 	start("a", "bash", "Check");
 	end("a", "bash");
-	tick(499);
+	tick(5000);
 	assert.deepEqual(writes, ["● Check · project"]);
-	tick(1);
-	assert.deepEqual(writes, ["● Check · project", "● Working · project"]);
 	rename("Renamed");
 	title.restore();
-	assert.deepEqual(writes.slice(-2), ["● Working · Renamed", "π - Renamed - project"]);
+	assert.deepEqual(writes.slice(-2), ["● Check · Renamed", "π - Renamed - project"]);
 });

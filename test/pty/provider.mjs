@@ -276,9 +276,170 @@ async function streamStickyReply(stream, message, text, signal) {
 
 const titleErrorPrompt = "PTY title error";
 const titleThinkingPrompt = "PTY title thinking";
+const titleStickyTaskPrompt = "PTY title sticky task";
+const titleProjectHidePrompt = "PTY title project hide";
+const titleHiddenResetPrompt = "PTY title hidden reset";
+const titleStickyTaskCall = {
+  type: "toolCall",
+  id: "pty-sticky-task",
+  name: "bash",
+  arguments: { command: "# Summary: 检查终端标题状态机\necho sticky-ok" },
+};
 const titleTruncatedPrompt = "PTY title truncated";
 const titleProviderAbortedPrompt = "PTY title provider aborted";
 const titleCompactPrompt = "pty-prompt-compact-test";
+
+async function streamTitleHiddenReset(stream, message, signal) {
+  const block0 = { type: "thinking", thinking: "" };
+  const block1 = { type: "thinking", thinking: "" };
+  message.content.push(block0);
+  stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+  try {
+    const initial = "**Initial visible**\n";
+    block0.thinking += initial;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: initial, partial: message });
+    await waitForGate("hidden-reset-1.done", signal);
+
+    const hidden0 = "**EXAMPLE_INTERLEAVED**\n\n";
+    block0.thinking += hidden0;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: hidden0, partial: message });
+
+    message.content.push(block1);
+    stream.push({ type: "thinking_start", contentIndex: 1, partial: message });
+    const hidden1 = "ordinary note\n";
+    block1.thinking += hidden1;
+    stream.push({ type: "thinking_delta", contentIndex: 1, delta: hidden1, partial: message });
+    writeFileSync("hidden-reset-2.sent", "");
+    await waitForGate("hidden-reset-2.done", signal);
+
+    // Interleaved continuation on block 0 after unhide, followed by shrunk thinking_end
+    // mirroring openai-responses-shared.js:581,660.
+    const cont0 = "ordinary text\n";
+    block0.thinking += cont0;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: cont0, partial: message });
+    block0.thinking = "**Initial visible**\n**EXAMPLE_INTERLEAVED**";
+    stream.push({ type: "thinking_end", contentIndex: 0, content: block0.thinking, partial: message });
+    writeFileSync("hidden-reset-3.sent", "");
+    await waitForGate("hidden-reset-3.done", signal);
+
+    const safe1 = "**Safe recovered block 1**\n";
+    block1.thinking += safe1;
+    stream.push({ type: "thinking_delta", contentIndex: 1, delta: safe1, partial: message });
+    await waitForGate("hidden-reset-4.done", signal);
+
+    stream.push({ type: "thinking_end", contentIndex: 1, content: block1.thinking, partial: message });
+    const answer = { type: "text", text: "PTY hidden reset finished" };
+    message.content.push(answer);
+    stream.push({ type: "text_start", contentIndex: 2, partial: message });
+    stream.push({ type: "text_delta", contentIndex: 2, delta: answer.text, partial: message });
+    stream.push({ type: "text_end", contentIndex: 2, content: answer.text, partial: message });
+    message.stopReason = "stop";
+    stream.push({ type: "done", reason: "stop", message });
+  } catch (error) {
+    message.stopReason = signal.aborted ? "aborted" : "error";
+    message.errorMessage = error.message;
+    stream.push({ type: "error", reason: message.stopReason, error: message });
+  } finally {
+    stream.end();
+  }
+}
+
+async function streamTitleProjectHide(stream, message, signal) {
+  const block = { type: "thinking", thinking: "" };
+  message.content.push(block);
+  stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+  try {
+    const chunk1 = "**Locating title state**\n";
+    block.thinking += chunk1;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: chunk1, partial: message });
+    await waitForGate("project-hide-1.done", signal);
+
+    const chunk2 = "**Reviewing cost plan**\nThe password is ";
+    block.thinking += chunk2;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: chunk2, partial: message });
+    writeFileSync("project-hide-2.sent", "");
+    await waitForGate("project-hide-2.done", signal);
+
+    const unsafe = [
+      "**EXAMPLE_VALUE**",
+      "**Inspecting src\\private\\secrets**",
+      "**检查 \\\\内部服务器\\人事\\工资**",
+      "**Inspecting [config.json]**",
+      "**Reading .env.local**",
+      "**Reviewing .env.production**",
+      "**Checking config.json.**",
+      "**Reviewing payroll.csv。**",
+      "**Reading config.json，继续检查**",
+      "",
+    ].join("\n");
+    block.thinking += unsafe;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: unsafe, partial: message });
+    writeFileSync("project-hide-3.sent", "");
+    await waitForGate("project-hide-3.done", signal);
+
+    const chunk4 = "**Final visible step**\n";
+    block.thinking += chunk4;
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: chunk4, partial: message });
+    await waitForGate("project-hide-4.done", signal);
+
+    stream.push({ type: "thinking_end", contentIndex: 0, content: block.thinking, partial: message });
+    const answer = { type: "text", text: "PTY project hide finished" };
+    message.content.push(answer);
+    stream.push({ type: "text_start", contentIndex: 1, partial: message });
+    stream.push({ type: "text_delta", contentIndex: 1, delta: answer.text, partial: message });
+    stream.push({ type: "text_end", contentIndex: 1, content: answer.text, partial: message });
+    message.stopReason = "stop";
+    stream.push({ type: "done", reason: "stop", message });
+  } catch (error) {
+    message.stopReason = signal.aborted ? "aborted" : "error";
+    message.errorMessage = error.message;
+    stream.push({ type: "error", reason: message.stopReason, error: message });
+  } finally {
+    stream.end();
+  }
+}
+
+async function streamTitleStickyTask(stream, message, isSecondTurn, signal) {
+  try {
+    if (!isSecondTurn) {
+      const block = { type: "thinking", thinking: "" };
+      message.content.push(block);
+      stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+      block.thinking = "**Locating title state**\n";
+      stream.push({ type: "thinking_delta", contentIndex: 0, delta: block.thinking, partial: message });
+      await waitForGate("sticky-think1.done", signal);
+      stream.push({ type: "thinking_end", contentIndex: 0, content: block.thinking, partial: message });
+      const contentIndex = message.content.length;
+      message.content.push({ ...titleStickyTaskCall, arguments: {} });
+      stream.push({ type: "toolcall_start", contentIndex, partial: message });
+      message.content[contentIndex] = titleStickyTaskCall;
+      stream.push({ type: "toolcall_end", contentIndex, toolCall: titleStickyTaskCall, partial: message });
+      message.stopReason = "toolUse";
+      stream.push({ type: "done", reason: "toolUse", message });
+      return;
+    }
+    const block = { type: "thinking", thinking: "" };
+    message.content.push(block);
+    stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+    block.thinking = "**Checking src/terminal-title.ts**\n";
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: block.thinking, partial: message });
+    await waitForGate("sticky-think2.done", signal);
+    stream.push({ type: "thinking_end", contentIndex: 0, content: block.thinking, partial: message });
+    const answer = { type: "text", text: "PTY sticky finished" };
+    message.content.push(answer);
+    stream.push({ type: "text_start", contentIndex: 1, partial: message });
+    stream.push({ type: "text_delta", contentIndex: 1, delta: answer.text, partial: message });
+    stream.push({ type: "text_end", contentIndex: 1, content: answer.text, partial: message });
+    message.stopReason = "stop";
+    stream.push({ type: "done", reason: "stop", message });
+  } catch (error) {
+    message.stopReason = signal.aborted ? "aborted" : "error";
+    message.errorMessage = error.message;
+    stream.push({ type: "error", reason: message.stopReason, error: message });
+  } finally {
+    stream.end();
+  }
+}
 
 async function streamTitleThinking(stream, message, signal) {
   const block = { type: "thinking", thinking: "" };
@@ -503,6 +664,24 @@ export default function (pi) {
       if (last?.role === "user" && userText === titleThinkingPrompt) {
         stream.push({ type: "start", partial: message });
         void streamTitleThinking(stream, message, options.signal);
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleHiddenResetPrompt) {
+        stream.push({ type: "start", partial: message });
+        void streamTitleHiddenReset(stream, message, options.signal);
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleProjectHidePrompt) {
+        stream.push({ type: "start", partial: message });
+        void streamTitleProjectHide(stream, message, options.signal);
+        return stream;
+      }
+      if (
+        (last?.role === "user" && userText === titleStickyTaskPrompt)
+        || (last?.role === "toolResult" && last.toolCallId === titleStickyTaskCall.id)
+      ) {
+        stream.push({ type: "start", partial: message });
+        void streamTitleStickyTask(stream, message, last?.role === "toolResult", options.signal);
         return stream;
       }
       stream.push({ type: "start", partial: message });

@@ -5,11 +5,12 @@ import { isKeyRelease, stripTerminalSequences, truncateToWidth, visibleWidth, ty
 import { titleText, type ToolActivity } from "./tool-activity.ts";
 
 const COALESCE_MS = 100;
-const MIN_DWELL_MS = 250;
-const SUMMARY_HOLD_MS = 500;
+const MIN_PHASE_DWELL_MS = 250;
+const MIN_TASK_DWELL_MS = 3000;
+const GLYPH_DWELL_MS = 400;
 const MAX_TITLE_WIDTH = 80;
-const SOFT_TAB_WIDTH = 36;
-const PRIMARY_ACTION_BUDGET = 20;
+const SOFT_TAB_WIDTH = 44;
+const PRIMARY_ACTION_BUDGET = 28;
 const PRIMARY_CONTEXT_BUDGET = 14;
 const SEP = " · ";
 
@@ -104,6 +105,18 @@ function clip(text: string, width: number): string {
 	return stripTerminalSequences(truncateToWidth(text, width, "…"));
 }
 
+function condenseTitleText(text: string, budget: number): string {
+	if (visibleWidth(text) <= budget) return text;
+	const clause = text
+		.split(/(?:[，；;]|,\s*and\s+|\s+and\s+|\s*并(?=[核检查验测确补对修写跑更保读打]))/u)[0]
+		?.replace(/[,，、；;:：]+$/u, "")
+		.trim();
+	if (clause && visibleWidth(clause) >= 8 && visibleWidth(clause) <= budget + 4) {
+		return clip(clause, budget);
+	}
+	return clip(text, budget);
+}
+
 export function formatTerminalTitle(state: TitleState, anchor: string, config: TerminalTitleConfig): string {
 	const glyph = glyphFor(state.kind, config.glyphs);
 	const prefix = glyph ? `${glyph} ` : "";
@@ -124,7 +137,9 @@ export function formatTerminalTitle(state: TitleState, anchor: string, config: T
 	}
 	let full = `${prefix}${primary}${SEP}${secondary}`;
 	if (visibleWidth(full) > SOFT_TAB_WIDTH && visibleWidth(primary) > primaryBudget) {
-		primary = clip(primary, primaryBudget);
+		primary = config.layout === "action-first"
+			? condenseTitleText(primary, primaryBudget)
+			: clip(primary, primaryBudget);
 		full = `${prefix}${primary}${SEP}${secondary}`;
 	}
 	return clip(full, MAX_TITLE_WIDTH);
@@ -195,16 +210,25 @@ export function createTerminalTitle(
 	let thinking = false;
 	let compacting = false;
 	let blocked: UIPromptKind | undefined;
-	let activity: { phase?: string; summary?: string } = {};
+	type TaskSource = "summary" | "thinking" | "group";
+	let latchedTask: { text: string; source: TaskSource } | undefined;
+	let activity: { phase?: string; summary?: string; group?: string } = {};
 	let runOutcome: Outcome = "done";
 	let resting: Outcome | undefined;
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let glyphTimer: ReturnType<typeof setTimeout> | undefined;
 	let coalesceUntil: number | undefined;
 	let requested: TitleState | undefined;
-	let shown: { state: TitleState; text: string } | undefined;
-	let shownSince = -Infinity;
-	let summarySince = -Infinity;
+	let shown: {
+		state: TitleState;
+		text: string;
+		isTask: boolean;
+		source?: TaskSource;
+		since: number;
+		glyphSince: number;
+		labelSince: number;
+	} | undefined;
 
 	let attachedTerminal: TitleTerminal | undefined;
 	let guard: { terminal: TitleTerminal; release: () => void } | undefined;
@@ -244,9 +268,12 @@ export function createTerminalTitle(
 			}
 			if (shown) {
 				if (title === nativeTitle()) {
-					if (!externalOverride) return;
+					const updated = formatTerminalTitle(shown.state, anchor(), config);
+					const anchorChanged = updated !== shown.text;
+					if (!externalOverride && !anchorChanged) return;
 					externalOverride = false;
-					original.call(this, shown.text);
+					if (anchorChanged) shown = { ...shown, text: updated };
+					original.call(this, updated);
 					return;
 				}
 				externalOverride = true;
@@ -280,35 +307,163 @@ export function createTerminalTitle(
 		}
 	}
 
-	function resolveState(): TitleState | undefined {
-		if (blocked) return { kind: "blocked", text: promptLabel(blocked) };
-		if (compacting) return { kind: "compacting", text: "Compacting" };
-		if (running) {
-			if (thinking) return { kind: "thinking", text: "Thinking" };
-			if (activity.summary) return { kind: "summary", text: activity.summary };
-			if (activity.phase) return { kind: "phase", text: titleText(activity.phase) || "Working" };
-			return { kind: "working", text: "Working" };
+	function latchTask(text: string | undefined, source: TaskSource) {
+		const clean = text ? titleText(text) : "";
+		if (!clean) return;
+		if (source === "summary") {
+			latchedTask = { text: clean, source };
+			return;
 		}
-		if (resting === "error") return { kind: "error", text: "Error" };
-		if (resting === "truncated") return { kind: "truncated", text: "Truncated" };
-		if (resting === "aborted") return { kind: "aborted", text: "Interrupted" };
-		if (resting === "done") return { kind: "done", text: "Done" };
+		if (source === "thinking") {
+			if (!latchedTask || latchedTask.source !== "summary") {
+				latchedTask = { text: clean, source };
+			}
+			return;
+		}
+		if (!latchedTask || latchedTask.source === "group") {
+			latchedTask = { text: clean, source };
+		}
+	}
+
+	function resolveState(): { state: TitleState; isTask: boolean; source?: TaskSource } | undefined {
+		if (blocked) return { state: { kind: "blocked", text: promptLabel(blocked) }, isTask: false };
+		if (compacting) return { state: { kind: "compacting", text: "Compacting" }, isTask: false };
+		if (running) {
+			if (latchedTask && (latchedTask.source === "summary" || latchedTask.source === "thinking")) {
+				return {
+					state: { kind: thinking ? "thinking" : "summary", text: latchedTask.text },
+					isTask: true,
+					source: latchedTask.source,
+				};
+			}
+			if (!thinking && activity.phase) {
+				return { state: { kind: "phase", text: titleText(activity.phase) || "Working" }, isTask: false };
+			}
+			if (latchedTask) {
+				return {
+					state: { kind: thinking ? "thinking" : "phase", text: latchedTask.text },
+					isTask: false,
+					source: latchedTask.source,
+				};
+			}
+			if (thinking) return { state: { kind: "thinking", text: "Thinking" }, isTask: false };
+			return { state: { kind: "working", text: "Working" }, isTask: false };
+		}
+		if (resting === "error") return { state: { kind: "error", text: "Error" }, isTask: false };
+		if (resting === "truncated") return { state: { kind: "truncated", text: "Truncated" }, isTask: false };
+		if (resting === "aborted") return { state: { kind: "aborted", text: "Interrupted" }, isTask: false };
+		if (resting === "done") return { state: { kind: "done", text: "Done" }, isTask: false };
 		return undefined;
 	}
 
-	function show(next: TitleState) {
-		clearTimeout(timer);
-		timer = undefined;
-		coalesceUntil = undefined;
+	function show(
+		next: TitleState,
+		nextIsTask: boolean,
+		nextSource?: TaskSource,
+		options?: { keepPendingText?: boolean; keepPendingGlyph?: boolean },
+	) {
+		if (!options?.keepPendingGlyph) {
+			clearTimeout(glyphTimer);
+			glyphTimer = undefined;
+		}
+		if (!options?.keepPendingText) {
+			clearTimeout(timer);
+			timer = undefined;
+			coalesceUntil = undefined;
+		}
 		const formatted = formatTerminalTitle(next, anchor(), config);
 		const changed = formatted !== shown?.text;
+		const kindChanged = !shown || shown.state.kind !== next.kind;
+		const labelChanged = !shown || shown.state.text !== next.text;
 		const now = performance.now();
-		if (next.kind !== "summary") summarySince = -Infinity;
-		else if (changed || shown?.state.kind !== "summary") summarySince = now;
-		if (changed || shown?.state.kind !== next.kind) shownSince = now;
-		shown = { state: next, text: formatted };
+		const since = (!shown || changed || kindChanged) ? now : shown.since;
+		const glyphSince = (!shown || kindChanged) ? now : shown.glyphSince;
+		const labelSince = (!shown || labelChanged) ? now : shown.labelSince;
+		shown = { state: next, text: formatted, isTask: nextIsTask, source: nextSource, since, glyphSince, labelSince };
 		ensureGuard();
 		if (changed || externalOverride) emit(formatted);
+	}
+
+	function flushScheduled() {
+		timer = undefined;
+		clearTimeout(glyphTimer);
+		glyphTimer = undefined;
+		const current = resolveState();
+		if (!current) {
+			restore();
+			return;
+		}
+		requested = current.state;
+		show(current.state, current.isTask, current.source);
+	}
+
+	function reconcileTask(
+		resolved: { state: TitleState; isTask: boolean; source?: TaskSource },
+		now: number,
+	) {
+		if (!shown || !shown.isTask || !resolved.isTask) return;
+		const next = resolved.state;
+		const textDiff = shown.state.text !== next.text;
+		const glyphDiff = shown.state.kind !== next.kind;
+		if (textDiff) coalesceUntil ??= now + COALESCE_MS;
+		const textDue = textDiff ? Math.max(coalesceUntil!, shown.labelSince + MIN_TASK_DWELL_MS) : now;
+		const glyphDue = glyphDiff ? shown.glyphSince + GLYPH_DWELL_MS : now;
+		const canChangeText = textDiff && now >= textDue;
+		const canChangeGlyph = glyphDiff && now >= glyphDue;
+		if (canChangeText || canChangeGlyph) {
+			const emitKind = canChangeGlyph ? next.kind : shown.state.kind;
+			const emitText = canChangeText ? next.text : shown.state.text;
+			const emitSource = canChangeText ? resolved.source : shown.source;
+			const stillPendingText = textDiff && !canChangeText;
+			const stillPendingGlyph = glyphDiff && !canChangeGlyph;
+			show(
+				{ kind: emitKind, text: emitText },
+				true,
+				emitSource,
+				{ keepPendingText: stillPendingText, keepPendingGlyph: stillPendingGlyph },
+			);
+			if (canChangeText) coalesceUntil = undefined;
+		}
+		const remText = shown.state.text !== next.text;
+		const remGlyph = shown.state.kind !== next.kind;
+		if (!remText) {
+			clearTimeout(timer);
+			timer = undefined;
+		} else if (!timer) {
+			timer = setTimeout(onTextTimer, Math.max(0, textDue - now));
+			timer.unref();
+		}
+		if (!remGlyph) {
+			clearTimeout(glyphTimer);
+			glyphTimer = undefined;
+		} else if (!glyphTimer) {
+			glyphTimer = setTimeout(onGlyphTimer, Math.max(0, glyphDue - now));
+			glyphTimer.unref();
+		}
+	}
+
+	function flushTask() {
+		const current = resolveState();
+		if (!current) {
+			restore();
+			return;
+		}
+		if (isUrgent(current.state.kind) || !shown || !current.isTask || !shown.isTask) {
+			requested = current.state;
+			show(current.state, current.isTask, current.source);
+			return;
+		}
+		reconcileTask(current, performance.now());
+	}
+
+	function onTextTimer() {
+		timer = undefined;
+		flushTask();
+	}
+
+	function onGlyphTimer() {
+		glyphTimer = undefined;
+		flushTask();
 	}
 
 	function shouldPersist(outcome: Outcome): boolean {
@@ -320,10 +475,10 @@ export function createTerminalTitle(
 	function clearTimersAndTiming() {
 		clearTimeout(timer);
 		timer = undefined;
+		clearTimeout(glyphTimer);
+		glyphTimer = undefined;
 		coalesceUntil = undefined;
 		requested = undefined;
-		summarySince = -Infinity;
-		shownSince = -Infinity;
 	}
 
 	function restore() {
@@ -336,46 +491,58 @@ export function createTerminalTitle(
 	}
 
 	function sync(immediate = false) {
-		const next = resolveState();
-		if (!next) {
+		const resolved = resolveState();
+		if (!resolved) {
 			restore();
 			return;
 		}
+		const { state: next, isTask: nextIsTask, source: nextSource } = resolved;
 		if (requested && next.kind === requested.kind && next.text === requested.text && !immediate) return;
 		requested = next;
 		clearTimeout(timer);
 		timer = undefined;
+		clearTimeout(glyphTimer);
+		glyphTimer = undefined;
 		const now = performance.now();
-		if (immediate || isUrgent(next.kind) || shown?.state.kind === "blocked") {
-			show(next);
+		const formatted = formatTerminalTitle(next, anchor(), config);
+		if (
+			immediate
+			|| isUrgent(next.kind)
+			|| shown?.state.kind === "blocked"
+			|| (shown && formatted === shown.text && shown.source === nextSource && shown.state.kind === next.kind)
+			|| (nextIsTask && (!shown || !shown.isTask))
+		) {
+			show(next, nextIsTask, nextSource);
 			return;
 		}
-		if (!shown && next.kind === "summary") {
-			show(next);
+		if (shown?.isTask && nextIsTask) {
+			reconcileTask(resolved, now);
 			return;
 		}
-		if (shown && formatTerminalTitle(next, anchor(), config) === shown.text) {
-			show(next);
-			return;
-		}
-		if (next.kind === "summary" && shown?.state.kind === "summary" && now - shownSince >= MIN_DWELL_MS) {
-			show(next);
+		if (shown && shown.state.text === next.text && shown.state.kind !== next.kind) {
+			const due = shown.glyphSince + GLYPH_DWELL_MS;
+			if (now >= due) {
+				show(next, nextIsTask, nextSource);
+				return;
+			}
+			glyphTimer = setTimeout(flushScheduled, due - now);
+			glyphTimer.unref();
 			return;
 		}
 		coalesceUntil ??= now + COALESCE_MS;
 		let due = coalesceUntil;
-		if (next.kind === "working") due = Math.max(due, summarySince + SUMMARY_HOLD_MS);
-		if (shown && !isUrgent(shown.state.kind)) due = Math.max(due, shownSince + MIN_DWELL_MS);
+		if (shown && !isUrgent(shown.state.kind)) due = Math.max(due, shown.since + MIN_PHASE_DWELL_MS);
 		if (now >= due) {
-			show(next);
+			show(next, nextIsTask, nextSource);
 			return;
 		}
-		timer = setTimeout(() => show(next), due - now);
+		timer = setTimeout(flushScheduled, due - now);
 		timer.unref();
 	}
 
 	function onAgentStart() {
 		running = true;
+		latchedTask = undefined;
 		resting = undefined;
 		runOutcome = "done";
 		sync();
@@ -392,16 +559,45 @@ export function createTerminalTitle(
 	function onAgentSettled(aborted: boolean) {
 		running = false;
 		thinking = false;
+		latchedTask = undefined;
 		activity = {};
 		const outcome: Outcome = aborted ? "aborted" : runOutcome;
 		resting = shouldPersist(outcome) ? outcome : undefined;
 		sync(true);
 	}
 
-	function updateActivity(next: Pick<ToolActivity, "phase" | "summary"> & { thinking?: boolean }) {
-		activity = { phase: next.phase, summary: next.summary };
+	function updateActivity(next: Pick<ToolActivity, "phase" | "summary"> & { group?: string; thinking?: boolean }) {
+		activity = { phase: next.phase, summary: next.summary, group: next.group };
 		if (next.thinking !== undefined) thinking = next.thinking;
-		if (running) sync();
+		if (running) {
+			if (next.summary) latchTask(next.summary, "summary");
+			else if (next.group) latchTask(next.group, "group");
+			sync();
+		}
+	}
+
+	function onThinkingHeading(heading: string) {
+		if (!running) return;
+		latchTask(heading, "thinking");
+		sync();
+	}
+
+	function needsThinkingHeading(): boolean {
+		return running && (!latchedTask || latchedTask.source !== "summary");
+	}
+
+	function clearThinkingHeading() {
+		const hadLatchedThinking = latchedTask?.source === "thinking";
+		if (hadLatchedThinking) latchedTask = undefined;
+		const showingThinking = shown?.source === "thinking";
+		if (!hadLatchedThinking && !showingThinking) return;
+		sync(true);
+	}
+
+	function onStreamingSummary(summary: string) {
+		if (!running) return;
+		latchTask(summary, "summary");
+		sync();
 	}
 
 	function onPromptStart(prompt: { kind: UIPromptKind; title?: string }) {
@@ -443,7 +639,7 @@ export function createTerminalTitle(
 		if (!shown) return;
 		const formatted = formatTerminalTitle(shown.state, anchor(), config);
 		if (formatted !== shown.text) {
-			shown = { state: shown.state, text: formatted };
+			shown = { ...shown, text: formatted };
 			emit(formatted);
 		} else if (!guard) {
 			// Before the TUI mounts, a delayed rename must not clear our restoration state.
@@ -458,6 +654,7 @@ export function createTerminalTitle(
 		thinking = false;
 		compacting = false;
 		blocked = undefined;
+		latchedTask = undefined;
 		activity = {};
 		runOutcome = "done";
 		resting = undefined;
@@ -470,6 +667,7 @@ export function createTerminalTitle(
 		thinking = false;
 		compacting = false;
 		blocked = undefined;
+		latchedTask = undefined;
 		activity = {};
 		runOutcome = "done";
 		attachedTerminal = undefined;
@@ -482,6 +680,10 @@ export function createTerminalTitle(
 		onAssistantMessageEnd,
 		onAgentSettled,
 		updateActivity,
+		onThinkingHeading,
+		needsThinkingHeading,
+		clearThinkingHeading,
+		onStreamingSummary,
 		onPromptStart,
 		onPromptEnd,
 		onCompactionStart,

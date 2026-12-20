@@ -65,7 +65,8 @@ STARTUP_ERROR = re.compile(
 class PiTerminal:
     def __init__(
         self, root, pi, tmux, extension, *, mode="fullscreen", package=None,
-        reasoning=False, skill=False, plugin_transcript=False, render_hooks=False, workspace_name="workspace",
+        reasoning=False, skill=False, plugin_transcript=False, render_hooks=False,
+        workspace_name="workspace", approve=False,
     ):
         self.root = root
         self.workspace = root / workspace_name
@@ -78,6 +79,7 @@ class PiTerminal:
         self.reasoning = reasoning
         self.plugin_transcript = plugin_transcript
         self.render_hooks = render_hooks
+        self.approve = approve
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(root / "home"),
@@ -148,7 +150,8 @@ class PiTerminal:
             "--model", "pty-fixture/pty-reasoning" if self.reasoning else "pty-fixture/pty-model",
             "--thinking", "xhigh" if self.reasoning else "off",
             "--agent-dir", str(self.root / "agent"), "--session-dir", str(self.root / "sessions"),
-            "--name", SESSION_NAME, "--offline", "--no-approve", "--no-mcp",
+            "--name", SESSION_NAME, "--offline",
+            *([] if self.approve else ["--no-approve"]), "--no-mcp",
             *([] if self.skill_path else ["--no-skills"]),
             "--no-prompt-templates", "--no-context-files", "--tui-mode", self.mode,
         )
@@ -1105,6 +1108,96 @@ def verify_titles(pi, tmux):
         verify_compaction_titles(term)
     with terminal(pi, tmux, (lifecycle, EXTENSION), prepare=prepare_title) as term:
         verify_terminal_title(term)
+    def prepare_regular_hide(term):
+        (term.workspace / "skip-startup-title.flag").write_text("", encoding="utf-8")
+
+    with terminal(pi, tmux, (lifecycle, EXTENSION), mode="regular", prepare=prepare_regular_hide) as term:
+        term.wait("regular prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
+        term.type("PTY title sticky task")
+        term.key("Enter")
+        term.wait("regular cold-start thinking heading", lambda _: term.title() == f"◇ Locating title state · {SESSION_NAME}")
+        term.key("C-t")
+        term.wait("regular Ctrl+T hides thinking heading without new delta", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+        term.key("C-t")
+        (term.workspace / "sticky-think1.done").touch()
+        term.wait("regular sticky summary after unhide", lambda s: (
+            "PTY sticky finished" not in s and term.title() == f"◇ 检查终端标题状态机 · {SESSION_NAME}"
+        ))
+        (term.workspace / "sticky-think2.done").touch()
+        term.wait("regular Done after sticky task", lambda s: "PTY sticky finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+    print("PASS regular-mode live Ctrl+T thinking title hide without new delta", flush=True)
+    for mode in ("fullscreen", "regular"):
+        for project_override in (True, False):
+            def prepare_project_hide(term, override=project_override):
+                (term.workspace / "skip-startup-title.flag").write_text("", encoding="utf-8")
+                if override:
+                    agent_settings = term.root / "agent" / "settings.json"
+                    data = json.loads(agent_settings.read_text(encoding="utf-8"))
+                    data["defaultProjectTrust"] = "always"
+                    agent_settings.write_text(json.dumps(data), encoding="utf-8")
+                    proj_dir = term.workspace / ".pi"
+                    proj_dir.mkdir(exist_ok=True)
+                    (proj_dir / "settings.json").write_text(json.dumps({"hideThinkingBlock": False}), encoding="utf-8")
+
+            label = f"{mode}/project={'on' if project_override else 'off'}"
+            with terminal(pi, tmux, (lifecycle, EXTENSION), mode=mode, approve=project_override, prepare=prepare_project_hide) as term:
+                if mode == "fullscreen":
+                    wait_for_welcome(term)
+                else:
+                    term.wait(f"{label} prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
+                term.type("PTY title project hide")
+                term.key("Enter")
+                term.wait(f"{label} initial thinking heading", lambda _: term.title() == f"◇ Locating title state · {SESSION_NAME}")
+                term.key("C-t")
+                term.wait(f"{label} Ctrl+T hides thinking title", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+                (term.workspace / "project-hide-1.done").touch()
+                term.wait(f"{label} second thinking delta sent", lambda _: (term.workspace / "project-hide-2.sent").exists())
+                time.sleep(0.35)
+                assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{label}: leaked hidden delta: {term.title()!r}"
+                # Re-show thinking explicitly, then verify cross-hide inline bold and Round-3/4 privacy lines stay filtered.
+                term.key("C-t")
+                term.wait(f"{label} unhide thinking status", lambda s: "Thinking blocks: visible" in s)
+                (term.workspace / "project-hide-2.done").touch()
+                term.wait(f"{label} unsafe thinking lines sent", lambda _: (term.workspace / "project-hide-3.sent").exists())
+                time.sleep(0.35)
+                assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{label}: leaked unsafe line: {term.title()!r}"
+                (term.workspace / "project-hide-3.done").touch()
+                term.wait(f"{label} final visible heading after unhide", lambda _: term.title() == f"◇ Final visible step · {SESSION_NAME}")
+                (term.workspace / "project-hide-4.done").touch()
+                term.wait(f"{label} Done after project hide", lambda s: "PTY project hide finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+    print("PASS fullscreen/regular x project-settings runtime hide, cross-hide inline bold, and dotfile/punct/Windows privacy", flush=True)
+    for mode in ("fullscreen", "regular"):
+        def prepare_hidden_reset(term):
+            (term.workspace / "skip-startup-title.flag").write_text("", encoding="utf-8")
+
+        with terminal(pi, tmux, (lifecycle, EXTENSION), mode=mode, prepare=prepare_hidden_reset) as term:
+            osc_log = term.root / f"hidden-reset-{mode}.osc"
+            term.run("pipe-pane", "-O", "-t", term.target, f"tee {osc_log} >/dev/null")
+            if mode == "fullscreen":
+                wait_for_welcome(term)
+            else:
+                term.wait(f"{mode} hidden reset prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
+            term.type("PTY title hidden reset")
+            term.key("Enter")
+            term.wait(f"{mode} initial visible heading", lambda _: term.title() == f"◇ Initial visible · {SESSION_NAME}")
+            term.key("C-t")
+            term.wait(f"{mode} Ctrl+T hides initial visible", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+            (term.workspace / "hidden-reset-1.done").touch()
+            term.wait(f"{mode} interleaved hidden chunks sent", lambda _: (term.workspace / "hidden-reset-2.sent").exists())
+            term.key("C-t")
+            term.wait(f"{mode} unhide thinking status", lambda s: "Thinking blocks: visible" in s)
+            (term.workspace / "hidden-reset-2.done").touch()
+            term.wait(f"{mode} interleaved continuation and shrunk end sent", lambda _: (term.workspace / "hidden-reset-3.sent").exists())
+            time.sleep(0.35)
+            assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{mode}: leaked hidden content after interleave/shrink: {term.title()!r}"
+            (term.workspace / "hidden-reset-3.done").touch()
+            term.wait(f"{mode} safe recovered block 1", lambda _: term.title() == f"◇ Safe recovered block 1 · {SESSION_NAME}")
+            (term.workspace / "hidden-reset-4.done").touch()
+            term.wait(f"{mode} Done after hidden reset", lambda s: "PTY hidden reset finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+            raw = osc_log.read_bytes()
+            titles = [m.group(1) for m in re.finditer(rb"\x1b\][012];([^\x07\x1b]*)", raw)]
+            assert not any(b"EXAMPLE_INTERLEAVED" in t for t in titles), f"{mode}: OSC leaked EXAMPLE_INTERLEAVED: {titles!r}"
+    print("PASS fullscreen/regular interleaved contentIndex and shrunk thinking_end privacy with safe recovery", flush=True)
 
 
 def verify_compaction_titles(term):
@@ -1220,6 +1313,21 @@ def verify_terminal_title(term):
     term.wait("thinking title", lambda _: title() == f"◇ Thinking · {SESSION_NAME}")
     gate("title-thinking").touch()
     term.wait("Done after thinking", lambda _: title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
+
+    # Sticky task: cold-start bold thinking heading -> Ctrl+T live hide (no new delta) -> fast bash summary stays latched & glyph switches on Turn 2 thinking.
+    submit("PTY title sticky task")
+    term.wait("cold-start thinking heading", lambda _: title() == f"◇ Locating title state · {SESSION_NAME}")
+    term.key("C-t")
+    term.wait("fullscreen Ctrl+T hides thinking heading without new delta", lambda _: title() == f"◇ Thinking · {SESSION_NAME}")
+    term.key("C-t")
+    gate("sticky-think1").touch()
+    term.wait("latched Chinese task persists across Turn 2 thinking", lambda s: (
+        "PTY sticky finished" not in s and title() == f"◇ 检查终端标题状态机 · {SESSION_NAME}"
+    ))
+    assert "terminal-title.ts" not in title(), title()
+    gate("sticky-think2").touch()
+    term.wait("Done after sticky task", lambda s: "PTY sticky finished" in s and title() == f"✓ Done · {SESSION_NAME}")
     acknowledge()
 
     # Blocked UI prompts show static kind labels only, never dialog text.

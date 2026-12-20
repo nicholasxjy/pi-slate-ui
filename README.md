@@ -32,15 +32,15 @@ For persistent settings such as `theme` (`slate-dark`, `slate-light`, or `system
 
 ### Terminal title
 
-In interactive sessions, Slate turns the terminal title into a compact multi-tab status indicator:
+In interactive sessions, Slate turns the terminal title into a compact multi-tab status indicator that latches onto the current subtask across thinking turns and tool gaps:
 
-- `●` active tool or working state (uses the tool's `description`, `summary`, or leading `# Summary:` / `// Summary:` comment)
-- `◇` thinking
+- `●` active task or tool state (captures newline-terminated `# Summary:` / `// Summary:` comments early from streaming tool calls; waits for completion on `description` / `summary` fields; falls back to coarse built-in groups like `Exploring code`, `Editing files`, or `Running shell` when unannotated)
+- `◇` thinking (keeps the latched task title visible while switching the glyph; before the first explicit summary arrives, may temporarily display a standalone bold thinking heading line when `hideThinkingBlock` is off, after filtering paths, filenames, URLs, flags, emails, assignments, and credentials)
 - `◆` waiting on a confirmation, selection, or input dialog (shows only the dialog type: `Confirm`, `Select`, `Input`, or `Waiting`)
 - `↻` compacting context
 - `✓` / `✗` / `⊘` completed, failed or truncated (`✗ Error` / `✗ Truncated`), or interrupted outcome (kept until your next keypress or input, then restored to Pi's native title)
 
-By default, titles lead with the state and step followed by the session name or directory (`● Build · pi-slate-ui`), keeping the primary slot compact in narrow tabs while letting wide titlebars expand up to 80 cells. Slate does not read raw file paths, basenames, shell commands, user prompts, dialog text, or error details into the title and filters common credential patterns. Because arbitrary explicit summaries (`description`, `summary`, `# Summary:`, `// Summary:`) can still appear (for example, custom flags like `curl -u user:pass`), avoid putting sensitive information in summaries.
+By default, titles lead with the state and subtask followed by the session name or directory (`● Build · pi-slate-ui`), keeping a 44-cell soft tab width (28-cell primary action budget with natural clause condensing on longer summaries) while letting wide titlebars expand up to 80 cells. Slate enforces dwell hysteresis so rapid tool churn never causes sub-second flashing while urgent states (`◆`, `✓`, `✗`, `⊘`) and initial task upgrades appear immediately. Slate does not read raw file paths, basenames, shell commands, user prompts, dialog text, or error details into the title and filters common credential patterns. Because arbitrary explicit summaries (`description`, `summary`, `# Summary:`, `// Summary:`) can still appear (for example, custom flags like `curl -u user:pass`), avoid putting sensitive information in summaries.
 
 To disable Slate's title handling entirely, add this top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`:
 

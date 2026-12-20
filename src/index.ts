@@ -16,7 +16,7 @@ import { installSkillCommands } from "./skill-commands.ts";
 import { installStickyPrompt, type StickyPromptController } from "./sticky-prompt.ts";
 import { createTerminalTitle, isUserInteractionInput, parseTerminalTitleConfig } from "./terminal-title.ts";
 import { ThinkingTimings, ThinkingTranscript } from "./thinking.ts";
-import { ToolActivity } from "./tool-activity.ts";
+import { extractStreamingToolSummary, ThinkingHeadingScanner, ToolActivity } from "./tool-activity.ts";
 import { duration, markEmptyShellOutput, resolveToolRenderer, singleLine } from "./tools.ts";
 
 const WORK_ENTRY = "pi-slate-ui:work-duration";
@@ -58,6 +58,21 @@ export default function slateUI(pi: ExtensionAPI): void {
 	let editorKeys: KeybindingsManager | undefined;
 	let started: number | undefined;
 	const activeTools = new ToolActivity();
+	const thinkingScanner = new ThinkingHeadingScanner();
+	let runtimeHideThinking = false;
+	let lastSettingsHideThinking: boolean | undefined;
+	function applyRuntimeHideThinking(hidden: boolean): void {
+		runtimeHideThinking = hidden;
+		if (hidden) {
+			terminalTitle?.clearThinkingHeading();
+		}
+	}
+	function syncThinkingVisibilityFromSettings(force = false): void {
+		const settingsHidden = Boolean(pi.getSettings().hideThinkingBlock);
+		if (!force && settingsHidden === lastSettingsHideThinking) return;
+		lastSettingsHideThinking = settingsHidden;
+		applyRuntimeHideThinking(settingsHidden);
+	}
 	let terminalTitle: ReturnType<typeof createTerminalTitle> | undefined;
 	let titleInputUnsubscribe: (() => void) | undefined;
 	let terminalTitleSessionId: string | undefined;
@@ -176,6 +191,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		terminalTitle?.updateActivity({
 			phase: activeTools.phase,
 			summary: activeTools.summary,
+			group: activeTools.group,
 			thinking: thinkingSince !== undefined,
 		});
 		if (thinkingSince !== undefined) {
@@ -228,7 +244,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 	pi.on("before_agent_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		event.systemPromptOptions.promptGuidelines.push(
-			"For shell and codemode steps, describe the action briefly in the user's language. Use the tool's description field if available. For a shell command you author, a leading '# Summary: ...' comment supplies its UI title. For codemode use '// Summary: ...', after the optional first-line @options directive. Preserve supplied verbatim commands and required shell directives.",
+			"For shell and codemode steps, describe the action concisely (prefer a short task title, ~4-12 words or <=14 CJK chars) in the user's language. Use the tool's description field if available. For a shell command you author, a leading '# Summary: ...' comment supplies its UI title. For codemode use '// Summary: ...', after the optional first-line @options directive. Preserve supplied verbatim commands and required shell directives.",
 		);
 	});
 	pi.on("resources_discover", (_event, ctx) => ctx.mode === "tui" ? { themePaths: THEME_PATHS } : undefined);
@@ -256,6 +272,12 @@ export default function slateUI(pi: ExtensionAPI): void {
 		const welcome = started === undefined && (event.reason === "startup" || event.reason === "new") && !hasTranscript(ctx);
 		if (started === undefined) {
 			activeTools.clear();
+			thinkingScanner.reset();
+			if (event.reason === "startup" || event.reason === "reload") {
+				syncThinkingVisibilityFromSettings(true);
+			} else {
+				syncThinkingVisibilityFromSettings(lastSettingsHideThinking === undefined);
+			}
 			editor?.setActivity(undefined);
 			if (samePendingSession) {
 				terminalTitleSessionStarted = true;
@@ -294,13 +316,14 @@ export default function slateUI(pi: ExtensionAPI): void {
 				const attachments = Array.isArray(message.content) && message.content.some(part => part.type === "image")
 					? projectPromptAttachments(message.content, displayText) : undefined;
 				return { displayText, attachments, invocation: displayText?.match(/^\/\S+/u)?.[0] };
-			}, requestToolFrame, skillCommands, timings, getCompactConfig);
+			}, requestToolFrame, skillCommands, timings, getCompactConfig, hide => applyRuntimeHideThinking(hide));
 			transcript.restore(ctx.sessionManager);
 			const sessionHeader = new SessionHeader(instance, theme, {
 				dispose: () => {
 					if (header === sessionHeader) header = undefined;
 				},
 				beforeRender: () => {
+					syncThinkingVisibilityFromSettings(false);
 					stickyPrompt?.sync();
 					transcript?.prepare(header);
 				},
@@ -348,6 +371,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 			let lastName: string | undefined;
 			let queued = false;
 			function restorePaletteAfterHostReload() {
+				syncThinkingVisibilityFromSettings(false);
 				stickyPrompt?.sync();
 				if (theme.name === lastName || queued) return;
 				lastName = theme.name;
@@ -389,13 +413,46 @@ export default function slateUI(pi: ExtensionAPI): void {
 	pi.on("message_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		if (event.message.role === "user") transcript?.startUserMessage(event.message, header);
-		if (event.message.role === "assistant") timings.resetMessage();
+		if (event.message.role === "assistant") {
+			timings.resetMessage();
+			thinkingScanner.reset();
+			transcript?.prepare(header);
+		}
 	});
 	pi.on("message_update", (event, ctx) => {
 		if (ctx.mode !== "tui" || event.message.role !== "assistant") return;
 		const previousStart = timings.thinkingSince;
-		timings.updateMessage(event.message, event.assistantMessageEvent);
+		const ame = event.assistantMessageEvent;
+		timings.updateMessage(event.message, ame);
 		if (timings.thinkingSince !== previousStart) syncLiveActivity(ctx);
+		if (terminalTitle) {
+			const content = Array.isArray(event.message.content) ? event.message.content : undefined;
+			if (ame.type === "thinking_delta" || ame.type === "thinking_end") {
+				transcript?.prepare(header);
+				syncThinkingVisibilityFromSettings(false);
+				if (terminalTitle.needsThinkingHeading()) {
+					const part = content?.[ame.contentIndex];
+					if (part?.type === "thinking" && part.thinking) {
+						if (runtimeHideThinking) {
+							thinkingScanner.skip(ame.contentIndex, part.thinking, ame.type === "thinking_end");
+						} else {
+							const heading = thinkingScanner.push(
+								ame.contentIndex,
+								part.thinking,
+								ame.type === "thinking_end",
+							);
+							if (heading) terminalTitle.onThinkingHeading(heading);
+						}
+					}
+				}
+			} else if (ame.type === "toolcall_delta" || ame.type === "toolcall_end") {
+				const part = ame.type === "toolcall_end" ? ame.toolCall : content?.[ame.contentIndex];
+				if (part?.type === "toolCall") {
+					const summary = extractStreamingToolSummary(part.name, part.arguments, ame.type === "toolcall_end");
+					if (summary) terminalTitle.onStreamingSummary(summary);
+				}
+			}
+		}
 	});
 	pi.on("message_end", (event, ctx) => {
 		if (ctx.mode !== "tui" || event.message.role !== "assistant") return;
@@ -414,6 +471,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 			terminalTitle?.updateActivity({
 				phase: activeTools.phase,
 				summary: activeTools.summary,
+				group: activeTools.group,
 				thinking: timings.thinkingSince !== undefined,
 			});
 			return;
@@ -457,6 +515,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		header?.setWelcome(false);
 		if (started === undefined) {
 			started = performance.now();
+			thinkingScanner.reset();
 			ensureTerminalTitleForActivity(ctx);
 			terminalTitle?.onAgentStart();
 		}
@@ -469,6 +528,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		const start = started;
 		started = undefined;
 		activeTools.clear();
+		thinkingScanner.reset();
 		timings.resetMessage();
 		terminalTitle?.onAgentSettled(event.aborted);
 		syncLiveActivity(ctx);
@@ -507,6 +567,9 @@ export default function slateUI(pi: ExtensionAPI): void {
 		editorKeys = undefined;
 		started = undefined;
 		activeTools.clear();
+		thinkingScanner.reset();
+		runtimeHideThinking = false;
+		lastSettingsHideThinking = undefined;
 		cachedStats = undefined;
 		compactSettings = undefined;
 		compactOverride = undefined;

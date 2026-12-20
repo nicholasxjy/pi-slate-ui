@@ -485,9 +485,11 @@ export class ThinkingTranscript {
 	private readonly requestToolFrame?: () => void;
 	private readonly skillCommands?: Pick<ReturnType<typeof installSkillCommands>, "tokens" | "invocation">;
 	private readonly compact: () => CompactConfig;
+	private readonly onHideThinkingChange?: (hidden: boolean) => void;
 	constructor(pi: ExtensionAPI, tui: TUI, theme: Theme, displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined,
 		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"], timings = new ThinkingTimings(),
-		compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG) {
+		compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG,
+		onHideThinkingChange?: (hidden: boolean) => void) {
 		this.timings = timings;
 		this.skillCommands = skillCommands;
 		this.requestToolFrame = requestToolFrame;
@@ -496,6 +498,7 @@ export class ThinkingTranscript {
 		this.theme = theme;
 		this.displayUser = displayUser;
 		this.compact = compact;
+		this.onHideThinkingChange = onHideThinkingChange;
 	}
 
 	startUserMessage(message: UserMessage, header?: Component) {
@@ -578,7 +581,7 @@ export class ThinkingTranscript {
 	}
 
 	prepare(header: Component | undefined) {
-		if (!this.chat && header) {
+		if (!this.chat && header && Array.isArray(this.tui.children)) {
 			const document = this.tui.children.find(root => root instanceof Container &&
 				root.children[0] instanceof Container && root.children[0].children.includes(header));
 			const chat = document instanceof Container ? document.children[2] : undefined;
@@ -628,7 +631,8 @@ export class ThinkingTranscript {
 		if (!(content instanceof Container)) return;
 		const initial = this.pi.getSettings();
 		let pad: number = initial.outputPad ?? 1;
-		let hidden = Boolean(initial.hideThinkingBlock);
+		const nativeHidden = (component as unknown as { hideThinkingBlock?: boolean }).hideThinkingBlock;
+		let hidden = typeof nativeHidden === "boolean" ? nativeHidden : Boolean(initial.hideThinkingBlock);
 		const blocks = new Map<number, ThinkingBlock>();
 		const regions = new Map<ThinkingBlock, MouseRegion>();
 		const markdownRestores = new Map<Markdown, () => void>();
@@ -718,7 +722,10 @@ export class ThinkingTranscript {
 		const changeVisibility = (hide: boolean) => {
 			hidden = hide;
 			setHidden.call(component, false);
-			if (this.enabled) for (const block of blocks.values()) block.setHidden(hide);
+			if (this.enabled) {
+				for (const block of blocks.values()) block.setHidden(hide);
+				this.onHideThinkingChange?.(hide);
+			}
 		};
 		const changePad = (value: number) => { pad = value; setPad.call(component, value); };
 		component.updateContent = decorateContent;
@@ -735,6 +742,7 @@ export class ThinkingTranscript {
 			}
 		});
 		setHidden.call(component, false);
+		if (this.enabled) this.onHideThinkingChange?.(hidden);
 	}
 }
 
