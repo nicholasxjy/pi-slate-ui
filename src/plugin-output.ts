@@ -76,14 +76,21 @@ export function alignNotice(text: Text, fullscreen: () => boolean, pad: () => nu
 }
 
 /** Project current custom message and entry children, which Pi can replace between frames. */
-export function alignPluginRecord(record: Container, fullscreen: () => boolean): () => void {
+export function alignPluginRecord(record: Container, fullscreen: () => boolean, compact?: () => boolean): () => void {
 	const view = new Container();
 	const wrappers = new WeakMap<Component, PluginOutput>();
 	// SAFETY: Pi sets outputPad on both record types identified by isPluginRecord.
 	const pad = () => (record as unknown as { outputPad: number }).outputPad;
+	const isWorkEntry = (record as unknown as { entry?: { customType?: string } }).entry?.customType === "pi-slate-ui:work-duration";
 	const { render, handleMouse } = record;
 	record.render = width => {
-		view.children = record.children.map(child => {
+		let children = record.children;
+		if (isWorkEntry && compact?.()) {
+			let start = 0;
+			while (start < children.length && children[start] instanceof Spacer) start++;
+			if (start > 0) children = children.slice(start);
+		}
+		view.children = children.map(child => {
 			if (child instanceof Spacer) return child;
 			let wrapper = wrappers.get(child);
 			if (!wrapper) {

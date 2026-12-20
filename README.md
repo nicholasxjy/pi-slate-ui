@@ -22,6 +22,7 @@ Add `-l` to install for the current project only. From a local checkout, run `pi
 | Action | Command or shortcut |
 | --- | --- |
 | Choose a theme | `/ui-theme` opens the picker. Pass `dark`, `light`, or `auto` to switch directly. |
+| Toggle compact output | `/ui-compact` toggles compact output stream mode. Pass `on` or `off` to set directly. |
 | Open the skill browser | `/skills` |
 | Expand tool output | `Ctrl+O` or click a tool row in fullscreen. |
 | Toggle thinking | `Ctrl+T` |
@@ -65,6 +66,34 @@ Or customize it with an object (all fields are optional):
 - `layout`: `"action-first"` (default), `"context-first"`, or `"action-only"`
 - `persistOutcome`: `"all"` (default), `"attention"` (errors and interruptions only), or `"none"` (restore immediately)
 - `glyphs`: `"unicode"` (default), `"attention"` (`◆` / `✗` / `⊘` only), or `"none"`
+
+### Compact mode
+
+Compact mode removes blank lines between consecutive successful tools, places `Worked for` directly below the reply, and shortens long fullscreen prompt previews to two lines. Failed commands keep the standard error preview and exit status. Press `Ctrl+O` to see the full output available to Pi.
+
+To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
+
+```json
+{
+  "compact": true
+}
+```
+
+Or configure it with an object (all fields are optional):
+
+```json
+{
+  "compact": {
+    "enabled": true,
+    "streamingPreview": true
+  }
+}
+```
+
+- Compact mode is off when `compact` is omitted. An object enables it unless you set `enabled` to `false`.
+- `streamingPreview` defaults to `true`. Slate shows the header and at most one line of live output, status, or thinking. Set it to `false` to show only the header. File paths for saved output and truncation notices appear on completion or expansion. Native plugin views keep their own layout.
+
+Use `/ui-compact` (`on`, `off`, or no argument to toggle) to switch compact mode live in the current session without `/reload`.
 
 ## Development
 

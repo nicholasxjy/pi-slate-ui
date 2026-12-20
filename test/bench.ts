@@ -68,6 +68,15 @@ measure("Streaming preview update - flat string (38 cols)", 2000, (index) => {
 	return result({ content: [{ type: "text", text: flatTexts[index] }], details: {} }, preview, testTheme, renderContext).render(38);
 });
 
+const compactResult = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => ({ enabled: true, streamingPreview: true }))?.renderResult;
+if (!compactResult) throw new Error("Missing compact bash renderer");
+const compactContext = context({ isPartial: true });
+measure("Compact streaming preview update - flat string (38 cols)", 2000, (index) => {
+	const comp = compactResult({ content: [{ type: "text", text: flatTexts[index] }], details: {} }, preview, testTheme, compactContext);
+	compactContext.lastComponent = comp;
+	return comp.render(38);
+});
+
 const darkTheme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 measure("Statusline telemetry shrink (60 cols)", 20_000, (index) =>
 	formatStatuslineRows({

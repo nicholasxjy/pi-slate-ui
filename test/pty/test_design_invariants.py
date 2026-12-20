@@ -203,7 +203,62 @@ def verify_live_pty_invariants(pi_bin: str):
         for idx, l in enumerate(reg.term.lines()):
             assert display_width(l) <= 80, f"regular row {idx} overflow"
 
-    print("PASS: live PTY layout, native bg, chrome budget, statusline breakpoints, and dark/light invariants")
+    # 3. Compact mode invariants (settings.json "compact": true + live /ui-compact toggle + regular mode)
+    with PiPtySession(pi_bin, cols=100, rows=40, settings={"compact": True}) as cp:
+        cp.wait("compact welcome", lambda t: "Resume session" in t.text() and "PTY Model" in t.text())
+        empty_cells = [c for row in cp.term.grid for c in row if c[0] == " " and c[2] is not None]
+        assert not empty_cells, f"Compact mode painted bg cells: {empty_cells[:5]}"
+
+        cp.send(b"PTY exercise \xe7\x95\x8c\xe4\xb8\xad\xe8\xaa\x9e\r")
+        cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and "Worked for" in t.text())
+        r_read = cp.term.find_row("│ ✓ Read sample.txt")
+        r_code = cp.term.find_row("│ ✓ Code Mode")
+        assert r_code - r_read == 4, f"Expected 5 consecutive compact tools on adjacent rows, got {r_read}..{r_code}:\n{cp.term.text()}"
+        r_worked = cp.term.find_row("· Worked for")
+        r_finished = cp.term.find_row("PTY fixture finished")
+        assert r_worked == r_finished + 1, f"Expected Worked for docked below answer in compact mode ({r_finished} -> {r_worked})"
+
+        # Error turn stays expanded on bold ┃ rail with no blank ┃ separators
+        cp.send(b"PTY exercise edit and error\r")
+        cp.wait("compact error turn", lambda t: "Heading One" in t.text() and "Command exited with code 2" in t.text() and "Worked for" in t.text())
+        r_err, c_err, err_cells = cp.term.find_span("┃ ✗ Ran Fail fixture command")
+        assert c_err == 2, f"Compact error rail expected at col 2, got {c_err}"
+        assert_cells(err_cells[0:1], fg=dark["error"], label="compact error rail ┃")
+        assert "oops" in cp.term.text()
+        r_exit = cp.term.find_row("Command exited with code 2")
+        assert r_exit - r_err == 3, f"Expected 4 compact error rows without blank ┃ separators, got {r_err}..{r_exit}:\n" + "\n".join(cp.term.lines()[r_err:r_exit+1])
+
+        # Breakpoint sweep in compact mode
+        for cols, rows in [(80, 24), (60, 24), (38, 24), (38, 14)]:
+            cp.resize(cols, rows)
+            cp.wait(
+                f"compact resize {cols}x{rows}",
+                lambda t, c=cols, r=rows: t.rows == r and t.cols == c and "PTY Model" in "\n".join(t.lines()[-2:]),
+            )
+            time.sleep(0.15)
+            for idx, l in enumerate(cp.term.lines()):
+                assert display_width(l) <= cols, f"compact {cols}x{rows} row {idx} overflow: {l!r}"
+
+        # Live /ui-compact off -> expands spacing immediately without /reload, then /ui-compact on tightens again
+        def span_if_visible(term, top_needle, bot_needle):
+            lines = term.lines()
+            top = next((i for i, l in enumerate(lines) if top_needle in l), None)
+            bot = next((i for i, l in enumerate(lines) if bot_needle in l), None)
+            return None if top is None or bot is None else bot - top
+
+        cp.resize(100, 40)
+        time.sleep(0.15)
+        cp.send(b"/ui-compact off\r")
+        cp.wait("compact off live", lambda t: span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 5)
+        cp.send(b"/ui-compact on\r")
+        cp.wait("compact on live", lambda t: span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 3)
+
+    with PiPtySession(pi_bin, cols=80, rows=24, mode="regular", settings={"compact": True}) as reg_cp:
+        reg_cp.wait("compact regular start", lambda t: "Pi " in t.text() and "PTY Model" in t.text())
+        for idx, l in enumerate(reg_cp.term.lines()):
+            assert display_width(l) <= 80, f"compact regular row {idx} overflow"
+
+    print("PASS: live PTY layout, native bg, chrome budget, statusline breakpoints, compact mode, and dark/light invariants")
 
 
 def main():

@@ -1,9 +1,10 @@
 import type { AssistantMessage, AssistantMessageEvent, UserMessage } from "@earendil-works/pi-ai";
-import { AssistantMessageComponent, BashExecutionComponent, keyText, SkillInvocationMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, BashExecutionComponent, keyText, SkillInvocationMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, type DefaultTextStyle, type MarkdownTheme, MouseRegion, Spacer, Text, matchesKey, sliceByColumn, stripTerminalSequences, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { activityPalette, activityPhase, activityRailTokens, toolActivityColor, ToolRailAnimation } from "./activity-rail.ts";
+import { DEFAULT_COMPACT_CONFIG, type CompactConfig } from "./compact.ts";
 import { hasBg } from "./palette.ts";
 import { PromptSources } from "./prompt-source.ts";
 import { decorateUserPrompt, type PromptOptions, setPromptExpanded } from "./user-prompt.ts";
@@ -70,6 +71,8 @@ class ThinkingBlock implements Component {
 		open: boolean;
 		selected: boolean;
 		minimal: boolean;
+		compactEnabled: boolean;
+		compactStreamPreview: boolean;
 		active: boolean;
 		expanded: boolean;
 		ms: number | undefined;
@@ -99,13 +102,17 @@ class ThinkingBlock implements Component {
 	private readonly tui: TUI;
 	private hidden: boolean;
 	private readonly isSelected: () => boolean;
+	private readonly compact: () => CompactConfig;
 
-	constructor(theme: Theme, tui: TUI, hidden: boolean, isSelected: () => boolean) {
+	constructor(theme: Theme, tui: TUI, hidden: boolean, isSelected: () => boolean, compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG) {
 		this.theme = theme;
 		this.tui = tui;
 		this.hidden = hidden;
 		this.isSelected = isSelected;
+		this.compact = compact;
 	}
+
+	get isExpanded() { return this.expanded; }
 
 	update(body: Component | undefined, pad: number, active: boolean, ms: number | undefined) {
 		if (this.body === body && this.pad === pad && this.active === active && this.ms === ms) return;
@@ -143,6 +150,9 @@ class ThinkingBlock implements Component {
 	render(width: number): readonly string[] {
 		if (width < 1) return [];
 		const minimal = this.tui.mode === "regular";
+		const compactCfg = this.compact();
+		const compactEnabled = compactCfg.enabled;
+		const compactStreamPreview = compactCfg.streamingPreview;
 		const open = this.open;
 		const selected = this.showSelection(width);
 		const phase = this.active && open && !minimal ? activityPhase() : -1;
@@ -165,6 +175,8 @@ class ThinkingBlock implements Component {
 			layout.open !== open ||
 			layout.selected !== selected ||
 			layout.minimal !== minimal ||
+			layout.compactEnabled !== compactEnabled ||
+			layout.compactStreamPreview !== compactStreamPreview ||
 			layout.active !== this.active ||
 			layout.expanded !== this.expanded ||
 			layout.ms !== this.ms ||
@@ -185,9 +197,24 @@ class ThinkingBlock implements Component {
 			const contentLines: string[] = [];
 			if (bodyLines?.length) {
 				let body = bodyLines;
-				if (this.active && !this.expanded && body.length > THINKING_PREVIEW_LINES) {
-					contentLines.push(theme.fg("dim", "…"));
-					body = body.slice(-THINKING_PREVIEW_LINES);
+				if (this.active && !this.expanded) {
+					if (compactEnabled) {
+						if (!compactStreamPreview) {
+							body = [];
+						} else {
+							let lastLine: string | undefined;
+							for (let i = body.length - 1; i >= 0; i--) {
+								if (stripTerminalSequences(body[i]).trim().length > 0) {
+									lastLine = body[i];
+									break;
+								}
+							}
+							body = lastLine !== undefined ? [lastLine] : [];
+						}
+					} else if (body.length > THINKING_PREVIEW_LINES) {
+						contentLines.push(theme.fg("dim", "…"));
+						body = body.slice(-THINKING_PREVIEW_LINES);
+					}
 				}
 				for (let i = 0; i < body.length; i++) {
 					contentLines.push(sliceByColumn(body[i], this.pad, room, true));
@@ -216,7 +243,7 @@ class ThinkingBlock implements Component {
 					rows.push(" " + theme.fg("border", `└${gap}┘`));
 				}
 				layout = {
-					width, open, selected, minimal, active: this.active, expanded: this.expanded, ms: this.ms,
+					width, open, selected, minimal, compactEnabled, compactStreamPreview, active: this.active, expanded: this.expanded, ms: this.ms,
 					pad: this.pad, themeName, colorMode, themeColors, bodyLines, margin, railWidth,
 					headerRest: "", bodyContent: [], selectedHeaderSuffix: "", selectedBodySuffixes: [],
 					staticRows: rows,
@@ -234,7 +261,7 @@ class ThinkingBlock implements Component {
 					: [];
 				const gap = selected ? " ".repeat(Math.max(0, width - 4)) : "";
 				layout = {
-					width, open, selected, minimal, active: this.active, expanded: this.expanded, ms: this.ms,
+					width, open, selected, minimal, compactEnabled, compactStreamPreview, active: this.active, expanded: this.expanded, ms: this.ms,
 					pad: this.pad, themeName, colorMode, themeColors, bodyLines, margin, railWidth,
 					headerRest, bodyContent, selectedHeaderSuffix, selectedBodySuffixes,
 					selectedTop: selected ? " " + theme.fg("border", `┌${gap}┐`) : undefined,
@@ -448,6 +475,7 @@ export class ThinkingTranscript {
 	private templates?: Set<string>;
 	private manager?: ExtensionContext["sessionManager"];
 	private enabled = true;
+	private readonly assistantThinking = new WeakMap<Component, readonly ThinkingBlock[]>();
 
 	private readonly pi: ExtensionAPI;
 	private readonly tui: TUI;
@@ -456,8 +484,10 @@ export class ThinkingTranscript {
 
 	private readonly requestToolFrame?: () => void;
 	private readonly skillCommands?: Pick<ReturnType<typeof installSkillCommands>, "tokens" | "invocation">;
+	private readonly compact: () => CompactConfig;
 	constructor(pi: ExtensionAPI, tui: TUI, theme: Theme, displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined,
-		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"], timings = new ThinkingTimings()) {
+		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"], timings = new ThinkingTimings(),
+		compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG) {
 		this.timings = timings;
 		this.skillCommands = skillCommands;
 		this.requestToolFrame = requestToolFrame;
@@ -465,6 +495,7 @@ export class ThinkingTranscript {
 		this.tui = tui;
 		this.theme = theme;
 		this.displayUser = displayUser;
+		this.compact = compact;
 	}
 
 	startUserMessage(message: UserMessage, header?: Component) {
@@ -486,6 +517,7 @@ export class ThinkingTranscript {
 			templates: this.templates,
 			requestRender: () => this.tui.requestRender(),
 			onSelect: expand => { this.selectedPrompt = expand; this.selected = undefined; },
+			compact: () => this.compact().enabled,
 		};
 	}
 
@@ -500,6 +532,27 @@ export class ThinkingTranscript {
 		this.mounted.clear();
 		this.promptSource.dispose(this.chat);
 		this.selected = this.latest = undefined;
+	}
+
+	invalidateAll() {
+		if (!this.chat) return;
+		for (const child of this.chat.children) child.invalidate();
+		this.chat.invalidate();
+	}
+
+	private isThoughtOnlyCollapsed(component: Component): boolean {
+		if (!(component instanceof AssistantMessageComponent)) return false;
+		const message = (component as unknown as { lastMessage?: AssistantMessage }).lastMessage;
+		if (!message) return false;
+		let hasThinking = false;
+		for (const part of message.content) {
+			if (part.type === "text" && part.text.trim()) return false;
+			if (part.type === "thinking" && part.thinking.trim()) hasThinking = true;
+		}
+		if (!hasThinking) return false;
+		const blocks = this.assistantThinking.get(component);
+		if (!blocks) return true;
+		return blocks.every(block => !block.isExpanded);
 	}
 
 	handleKey(data: string, keys: KeybindingsManager): boolean {
@@ -557,11 +610,13 @@ export class ThinkingTranscript {
 			} else if (child instanceof SkillInvocationMessageComponent) {
 				this.mounted.set(child, decorateSkill(child, this.theme, this.promptOptions(child), this.chat, this.count, this.skillCommands?.invocation));
 			} else if (child instanceof BashExecutionComponent) {
-				this.mounted.set(child, decorateBashExecution(child, this.theme, () => this.tui.mode === "fullscreen", this.requestToolFrame));
+				this.mounted.set(child, decorateBashExecution(child, this.theme, () => this.tui.mode === "fullscreen", this.requestToolFrame, this.compact));
+			} else if (child instanceof ToolExecutionComponent) {
+				this.mounted.set(child, decorateToolSpacing(child, this.chat, () => this.compact().enabled, prev => this.isThoughtOnlyCollapsed(prev)));
 			} else if (child instanceof Text) {
 				this.mounted.set(child, alignNotice(child, () => this.tui.mode === "fullscreen", () => this.pi.getSettings().outputPad ?? 1));
 			} else if (isPluginRecord(child)) {
-				const restore = alignPluginRecord(child, () => this.tui.mode === "fullscreen");
+				const restore = alignPluginRecord(child, () => this.tui.mode === "fullscreen", () => this.compact().enabled);
 				if (restore) this.mounted.set(child, restore);
 			}
 		}
@@ -609,7 +664,7 @@ export class ThinkingTranscript {
 				if (inner instanceof Markdown && !markdownRestores.has(inner)) {
 					markdownRestores.set(inner, styleAssistantMarkdown(inner, this.theme, getThinkingTheme(), 0, minimalThinking));
 				}
-				const block: ThinkingBlock = blocks.get(run.start) ?? new ThinkingBlock(this.theme, this.tui, hidden, () => this.selected === block);
+				const block: ThinkingBlock = blocks.get(run.start) ?? new ThinkingBlock(this.theme, this.tui, hidden, () => this.selected === block, this.compact);
 				blocks.set(run.start, block);
 				block.update(body, inner instanceof Markdown ? 0 : pad, run.active, run.ms);
 				if (!body) {
@@ -635,13 +690,19 @@ export class ThinkingTranscript {
 				framed.set(region, block);
 				content.children[nativeSlot + inserted] = region;
 			}
-			if (fullscreen && framed.size) {
+			if (framed.size) {
+				this.assistantThinking.set(component, Array.from(framed.values()));
 				for (const [i, child] of content.children.entries()) {
 					if (!(child instanceof Spacer)) continue;
 					const above = framed.get(content.children[i - 1]);
-					const below = framed.get(content.children[i + 1]);
+					const belowChild = content.children[i + 1];
+					const below = framed.get(belowChild);
 					if (above || below) content.children[i] = {
-						render: width => above?.showSelection(width) || below?.showSelection(width) ? [] : child.render(width),
+						render: width => {
+							if (fullscreen && (above?.showSelection(width) || below?.showSelection(width))) return [];
+							if (this.compact().enabled && above && !above.isExpanded && belowChild instanceof Markdown) return [];
+							return child.render(width);
+						},
 						invalidate() {},
 					};
 				}
@@ -719,17 +780,87 @@ function* wrapShellOutput(text: string, width: number): Iterable<string> {
 	if (start < text.length) yield text.slice(start);
 }
 
+interface ToolExecutionInternals {
+	toolName?: string;
+	result?: { isError?: boolean; details?: unknown };
+}
+
+function isFailedTool(component: ToolExecutionComponent): boolean {
+	const host = component as unknown as ToolExecutionInternals;
+	if (host.result?.isError) return true;
+	if (host.toolName === "Agent") {
+		const details = host.result?.details;
+		if (details && typeof details === "object" && (details as { status?: unknown }).status === "error") return true;
+	}
+	return false;
+}
+
+function isEmptyAssistant(component: Component): boolean {
+	if (!(component instanceof AssistantMessageComponent)) return false;
+	const message = (component as unknown as { lastMessage?: AssistantMessage }).lastMessage;
+	if (!message) return true;
+	for (const part of message.content) {
+		if (part.type === "text" && part.text.trim()) return false;
+		if (part.type === "thinking" && part.thinking.trim()) return false;
+	}
+	const hasToolCalls = message.content.some(part => part.type === "toolCall");
+	if (hasToolCalls) return message.stopReason !== "length";
+	return message.stopReason !== "length" && message.stopReason !== "error" && message.stopReason !== "aborted";
+}
+
+function decorateToolSpacing(
+	component: ToolExecutionComponent,
+	chat: Container,
+	compact: () => boolean,
+	isThoughtOnlyCollapsed: (prev: Component) => boolean,
+): () => void {
+	const originalRender = component.render;
+	const originalHandleMouse = component.handleMouse;
+	let strippedLead = false;
+	const renderTool: Component["render"] = width => {
+		const raw = originalRender.call(component, width);
+		if (!compact() || !raw.length || raw[0] !== "" || isFailedTool(component)) {
+			strippedLead = false;
+			return raw;
+		}
+		let idx = chat.children.indexOf(component) - 1;
+		while (idx >= 0 && isEmptyAssistant(chat.children[idx])) idx--;
+		const prev = idx >= 0 ? chat.children[idx] : undefined;
+		const tighten = (prev instanceof ToolExecutionComponent && !isFailedTool(prev)) ||
+			(prev !== undefined && isThoughtOnlyCollapsed(prev));
+		if (!tighten) {
+			strippedLead = false;
+			return raw;
+		}
+		strippedLead = true;
+		return raw.slice(1);
+	};
+	const handleMouseTool: typeof component.handleMouse = event => {
+		if (strippedLead) return originalHandleMouse.call(component, { ...event, y: event.y + 1 });
+		return originalHandleMouse.call(component, event);
+	};
+	component.render = renderTool;
+	component.handleMouse = handleMouseTool;
+	return () => {
+		if (component.render === renderTool) component.render = originalRender;
+		if (component.handleMouse === handleMouseTool) component.handleMouse = originalHandleMouse;
+	};
+}
+
 function decorateBashExecution(
 	component: BashExecutionComponent,
 	theme: Theme,
 	fullscreen: () => boolean,
 	requestFrame?: () => void,
+	compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG,
 ): () => void {
 	const originalRender = component.render;
 	const originalInvalidate = component.invalidate;
 	let cache: {
 		width: number;
 		full: boolean;
+		compactEnabled: boolean;
+		compactStreamPreview: boolean;
 		themeName: string | undefined;
 		colorMode: TerminalColorMode;
 		themeColors: unknown;
@@ -749,6 +880,9 @@ function decorateBashExecution(
 		if (width < 1) return [];
 		const host = component as unknown as BashExecutionInternals;
 		const full = fullscreen();
+		const compactCfg = compact();
+		const compactEnabled = compactCfg.enabled;
+		const compactStreamPreview = compactCfg.streamingPreview;
 		const running = host.status === "running";
 		const failed = host.status === "error";
 		const themeName = theme.name;
@@ -761,6 +895,8 @@ function decorateBashExecution(
 			cache &&
 			cache.width === width &&
 			cache.full === full &&
+			cache.compactEnabled === compactEnabled &&
+			cache.compactStreamPreview === compactStreamPreview &&
 			cache.themeName === themeName &&
 			cache.colorMode === colorMode &&
 			cache.themeColors === themeColors &&
@@ -802,8 +938,10 @@ function decorateBashExecution(
 		const rows: string[] = [
 			"",
 			callLine(title),
-			callLine(`${theme.fg("dim", "$ ")}${highlightCommand(cmdText, "bash", theme)}`),
 		];
+		if (!compactEnabled || failed || host.expanded) {
+			rows.push(callLine(`${theme.fg("dim", "$ ")}${highlightCommand(cmdText, "bash", theme)}`));
+		}
 		const outputCount = lastLine === "" ? lineCount - 1 : lineCount;
 		if (outputCount > 0) {
 			const hasPanelBg = (full || running) && hasBg(theme, "toolPendingBg");
@@ -819,6 +957,16 @@ function decorateBashExecution(
 			if (host.expanded) {
 				for (let i = 0; i < outputCount; i++) {
 					for (const line of wrapShellOutput(terminalText(host.outputLines[i]), room)) rows.push(paintLine(line));
+				}
+			} else if (compactEnabled && running) {
+				if (compactStreamPreview) {
+					for (let i = outputCount - 1; i >= 0; i--) {
+						const line = terminalText(host.outputLines[i]);
+						if (line.trim().length > 0) {
+							rows.push(paintLine(truncateToWidth(line, room)));
+							break;
+						}
+					}
 				}
 			} else {
 				let clipped = false;
@@ -841,12 +989,15 @@ function decorateBashExecution(
 					else if (visibleWidth(expandKey) <= width) rows.push(theme.fg("dim", expandKey));
 					else rows.push(prefix + theme.fg("dim", truncateToWidth("… more", room)));
 				};
-				if (outputCount <= 5) {
+				const tailOnly = compactEnabled && !failed;
+				if (outputCount <= (tailOnly ? 3 : 5)) {
 					for (let i = 0; i < outputCount; i++) pushPreview(i);
 					if (clipped) pushHint();
 				} else {
-					pushPreview(0);
-					pushPreview(1);
+					if (!tailOnly) {
+						pushPreview(0);
+						pushPreview(1);
+					}
 					pushHint();
 					for (let i = outputCount - 3; i < outputCount; i++) pushPreview(i);
 				}
@@ -861,7 +1012,7 @@ function decorateBashExecution(
 			rows.push(prefix + theme.fg("warning", truncateToWidth(`Full output · ${host.fullOutputPath}`, room)));
 		}
 		cache = {
-			width, full, themeName, colorMode, themeColors,
+			width, full, compactEnabled, compactStreamPreview, themeName, colorMode, themeColors,
 			status: host.status, exitCode: host.exitCode, expanded: host.expanded, expandKey, pad: host.outputPad,
 			lineCount, lastLine, rows,
 		};

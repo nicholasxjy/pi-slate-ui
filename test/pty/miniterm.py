@@ -241,6 +241,7 @@ class PiPtySession:
         editor_padding_x: int = 0,
         light_terminal: bool = False,
         mode: str = "fullscreen",
+        settings: dict | None = None,
     ):
         self.tmp = tempfile.TemporaryDirectory(prefix="slate-pty-", dir=Path("/tmp").resolve())
         self.root = Path(self.tmp.name)
@@ -251,7 +252,10 @@ class PiPtySession:
             d.mkdir()
         (ws / "sample.txt").write_text("alpha\nbeta\n", encoding="utf-8")
         (ws / "nested.txt").write_text("nested-ok\n", encoding="utf-8")
-        (agent / "settings.json").write_text(json.dumps({"quietStartup": True, "editorPaddingX": editor_padding_x}), encoding="utf-8")
+        cfg = {"quietStartup": True, "editorPaddingX": editor_padding_x}
+        if settings:
+            cfg.update(settings)
+        (agent / "settings.json").write_text(json.dumps(cfg), encoding="utf-8")
         if prompt_template is not None:
             prompts = agent / "prompts"
             prompts.mkdir()

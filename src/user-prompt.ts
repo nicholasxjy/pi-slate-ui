@@ -21,6 +21,7 @@ export interface PromptOptions {
 	invocation?: string;
 	requestRender?(): void;
 	onSelect?(setExpanded: (open: boolean) => boolean): void;
+	compact?(): boolean;
 }
 
 const slashToken = /(?<!\S)\/[^\s/]+(?=\s|$)/gu;
@@ -70,7 +71,7 @@ function promptContent(source: PromptSource, options: PromptOptions, theme: Them
 	return { plain, styled };
 }
 
-function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme, width: number, full: boolean, clock: string) {
+function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme, width: number, full: boolean, clock: string, compact = false) {
 	const margin = full && width >= 12 ? 2 : 0;
 	const rightPad = margin ? 1 : 0;
 	const bandWidth = Math.max(1, width - 2 * margin);
@@ -102,12 +103,14 @@ function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme
 		return band(bar + fitted + "\x1b[39m" + tail);
 	}
 	const all = wrapped.map(row);
+	const maxPreviewLines = compact ? 2 : 3;
 	const estimatedRows = plain.replace(/\n$/, "").split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(visibleWidth(line) / 60)), 0);
-	if (wrapped.length <= 3 || estimatedRows <= 3) return { all, preview: all };
+	if (wrapped.length <= maxPreviewLines || estimatedRows <= maxPreviewLines) return { all, preview: all };
 	const suffix = room > 1 ? " …" : "…";
 	const reduced = room - suffix.length;
-	const end = reduced ? wrapTextWithAnsi(wrapped[2].trimEnd(), reduced)[0] : "";
-	return { all, preview: [all[0], all[1], row(end + theme.fg("dim", suffix), 2)] };
+	const lastIdx = maxPreviewLines - 1;
+	const end = reduced ? wrapTextWithAnsi(wrapped[lastIdx].trimEnd(), reduced)[0] : "";
+	return { all, preview: [...all.slice(0, lastIdx), row(end + theme.fg("dim", suffix), lastIdx)] };
 }
 
 function promptView(component: Component, source: PromptSource, theme: Theme, fullscreen: () => boolean, options: PromptOptions): Component {
@@ -117,7 +120,7 @@ function promptView(component: Component, source: PromptSource, theme: Theme, fu
 		? (options.displayText ?? source.text).match(slashToken)?.filter(token => aliases.has(token)) : undefined);
 	const display = { ...options, skills };
 	let expanded = false;
-	let cache: { width: number; full: boolean; themeName?: string; colors: unknown; mode: TerminalColorMode; all: string[]; preview: string[] } | undefined;
+	let cache: { width: number; full: boolean; compact: boolean; themeName?: string; colors: unknown; mode: TerminalColorMode; all: string[]; preview: string[] } | undefined;
 	function setExpanded(open: boolean) {
 		if (!cache || cache.preview === cache.all || expanded === open) return false;
 		expanded = open;
@@ -135,11 +138,12 @@ function promptView(component: Component, source: PromptSource, theme: Theme, fu
 		render(width) {
 			if (width < 1) return [];
 			const full = skills.size > 0 || fullscreen();
+			const compact = Boolean(options.compact?.());
 			const mode = theme.getColorMode();
-			if (!cache || cache.width !== width || cache.full !== full || cache.colors !== theme.colors || cache.themeName !== theme.name || cache.mode !== mode) {
-				const lines = renderPrompt(source, display, theme, width, full, clock);
+			if (!cache || cache.width !== width || cache.full !== full || cache.compact !== compact || cache.colors !== theme.colors || cache.themeName !== theme.name || cache.mode !== mode) {
+				const lines = renderPrompt(source, display, theme, width, full, clock, compact);
 				setPromptLines(component, lines.all);
-				cache = { width, full, themeName: theme.name, colors: theme.colors, mode, ...lines };
+				cache = { width, full, compact, themeName: theme.name, colors: theme.colors, mode, ...lines };
 			}
 			return expanded ? cache.all : cache.preview;
 		},

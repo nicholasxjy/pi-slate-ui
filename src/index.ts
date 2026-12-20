@@ -5,6 +5,7 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
 import { footer, resolveThemeAlias, type SessionTokenStats, slateTheme, themeNames, workspacePath } from "./appearance.ts";
+import { parseCompactConfig, resolveCompactArg, type CompactConfig } from "./compact.ts";
 import { SlateEditor } from "./editor.ts";
 import { watchGitDiff } from "./git-diff.ts";
 import { SessionHeader } from "./header.ts";
@@ -63,6 +64,15 @@ export default function slateUI(pi: ExtensionAPI): void {
 	let terminalTitleSessionStarted = false;
 	const timings = new ThinkingTimings();
 	let transcript: ThinkingTranscript | undefined;
+	let compactSettings: CompactConfig | undefined;
+	let compactOverride: CompactConfig | undefined;
+	function readCompactSettings(): CompactConfig {
+		const settings = pi.getSettings();
+		return parseCompactConfig("compact" in settings ? settings.compact : undefined);
+	}
+	function getCompactConfig(): CompactConfig {
+		return compactOverride ?? (compactSettings ??= readCompactSettings());
+	}
 	let gitDiff: ReturnType<typeof watchGitDiff> | undefined;
 	let branchUnsubscribe: (() => void) | undefined;
 	let cachedStats: {
@@ -206,7 +216,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		tui?.requestRender();
 	}
 
-	pi.registerToolRenderer((name, next) => resolveToolRenderer(name, next, () => tui?.mode !== "regular", requestToolFrame));
+	pi.registerToolRenderer((name, next) => resolveToolRenderer(name, next, () => tui?.mode !== "regular", requestToolFrame, getCompactConfig));
 	pi.on("tool_call", (event, ctx) => {
 		if (ctx.mode === "tui" && terminalTitle) activeTools.prepare(event);
 	});
@@ -237,6 +247,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		if (ctx.mode !== "tui") return;
 		disposeGitWatchers();
 		cachedStats = undefined;
+		compactSettings = readCompactSettings();
 		const sid = ctx.sessionManager.getSessionId();
 		const samePendingSession =
 			terminalTitleSessionId === sid &&
@@ -283,7 +294,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 				const attachments = Array.isArray(message.content) && message.content.some(part => part.type === "image")
 					? projectPromptAttachments(message.content, displayText) : undefined;
 				return { displayText, attachments, invocation: displayText?.match(/^\/\S+/u)?.[0] };
-			}, requestToolFrame, skillCommands, timings);
+			}, requestToolFrame, skillCommands, timings, getCompactConfig);
 			transcript.restore(ctx.sessionManager);
 			const sessionHeader = new SessionHeader(instance, theme, {
 				dispose: () => {
@@ -497,6 +508,27 @@ export default function slateUI(pi: ExtensionAPI): void {
 		started = undefined;
 		activeTools.clear();
 		cachedStats = undefined;
+		compactSettings = undefined;
+		compactOverride = undefined;
+	});
+
+	pi.registerCommand("ui-compact", {
+		description: "Toggle compact output stream mode",
+		handler: async (args, ctx) => {
+			if (ctx.mode !== "tui") return;
+			const action = resolveCompactArg(args);
+			if (!action) {
+				ctx.ui.notify("Choose /ui-compact, /ui-compact on, or /ui-compact off", "warning");
+				return;
+			}
+			const current = getCompactConfig();
+			const enabled = action === "toggle" ? !current.enabled : action === "on";
+			compactOverride = { ...current, enabled };
+			transcript?.invalidateAll();
+			stickyPrompt?.sync();
+			tui?.requestRender();
+			ctx.ui.notify(enabled ? "Compact output enabled" : "Compact output disabled", "info");
+		},
 	});
 
 	pi.registerCommand("ui-theme", {

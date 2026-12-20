@@ -13,6 +13,7 @@ import type {
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Component, TerminalColorMode, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { activityPhase, toolActivityColor, ToolRailAnimation } from "./activity-rail.ts";
+import { DEFAULT_COMPACT_CONFIG, type CompactConfig } from "./compact.ts";
 import { highlightCommand } from "./shell-highlight.ts";
 import { isInlineImageRow, NativeToolBody } from "./tool-body.ts";
 
@@ -1542,6 +1543,7 @@ class ToolRows implements Component {
 	private frame?: ThemeColor;
 	private fullscreen = false;
 	private separateResult = false;
+	private suppressSeparator = false;
 	nativeBody?: NativeToolBody;
 	private nativeBounds?: { x: number; y: number; width: number; height: number };
 	private nativeLines?: readonly string[];
@@ -1556,6 +1558,7 @@ class ToolRows implements Component {
 		separateResult: boolean,
 		nativeBody?: NativeToolBody,
 		activity?: ToolActivity,
+		suppressSeparator = false,
 	): this {
 		const themeColors = theme.colors;
 		const themeName = theme.name;
@@ -1589,7 +1592,7 @@ class ToolRows implements Component {
 			this.fullscreen !== fullscreen || this.activity !== activity;
 		if (layoutChanged) {
 			this.invalidate();
-		} else if (this.separateResult !== separateResult || !sameBlocks) {
+		} else if (this.separateResult !== separateResult || this.suppressSeparator !== suppressSeparator || !sameBlocks) {
 			this.width = undefined;
 			this.nativeBounds = undefined;
 			this.nativeBody?.invalidate();
@@ -1607,6 +1610,7 @@ class ToolRows implements Component {
 		this.animation = activity ? (this.animation ?? new ToolRailAnimation()) : undefined;
 		this.fullscreen = fullscreen;
 		this.separateResult = separateResult;
+		this.suppressSeparator = suppressSeparator;
 		this.theme = theme;
 		this.themeColors = themeColors;
 		this.themeName = themeName;
@@ -1714,7 +1718,7 @@ class ToolRows implements Component {
 		}
 		this.railColumn = railColumn;
 		const rendered: string[] = [];
-		if (this.fullscreen && this.separateResult && this.blocks.length) {
+		if (this.fullscreen && this.separateResult && !this.suppressSeparator && this.blocks.length) {
 			rendered.push(separator);
 		}
 		this.nativeBounds = undefined;
@@ -1787,8 +1791,9 @@ function rows(
 	blocks: Block[],
 	fullscreen: boolean,
 	hasRail: boolean,
-	{ separateResult = false, frameColor = statusColor(context), nativeBody, codemodeCache, requestFrame }: {
+	{ separateResult = false, suppressSeparator = false, frameColor = statusColor(context), nativeBody, codemodeCache, requestFrame }: {
 		separateResult?: boolean;
+		suppressSeparator?: boolean;
 		frameColor?: ThemeColor;
 		nativeBody?: NativeToolBody;
 		codemodeCache?: CodemodeWindowCache;
@@ -1807,7 +1812,7 @@ function rows(
 			toolActivities.set(context.state, activity);
 		}
 	}
-	return component.update(theme, blocks, context.outputPad, key ? `… more · ${key}` : "… more", frame, fullscreen, separateResult, nativeBody, activity);
+	return component.update(theme, blocks, context.outputPad, key ? `… more · ${key}` : "… more", frame, fullscreen, separateResult, nativeBody, activity, suppressSeparator);
 }
 
 function renderNativeBody(context: Context, render: (context: Context) => Component): NativeToolBody | undefined {
@@ -2564,7 +2569,45 @@ function splitShellErrorStatus(text: string): { body: string; status?: string } 
 	return { body: before, status: lastLine };
 }
 
-function renderers(name: string, fullscreen: () => boolean, requestFrame?: () => void, native?: ToolRenderers): ToolRenderers {
+// A streaming snapshot may end inside an OSC payload, even before the tail
+// window starts. Keep it hidden until its terminator arrives in a later frame.
+function beforePendingOsc(raw: string): string {
+	if (!raw.includes("\x1b]") && !raw.includes("\x9d")) return raw;
+	const opener = /\x1b\]|\x9d/g;
+	let match: RegExpExecArray | null;
+	while ((match = opener.exec(raw))) {
+		const end = findStringSeqEnd(raw, opener.lastIndex);
+		if (end < 0) return raw.slice(0, match.index);
+		opener.lastIndex = end;
+	}
+	return raw;
+}
+
+function lastNonEmptyTailLine(content: AgentToolResult<unknown>["content"]): string {
+	for (let i = content.length - 1; i >= 0; i--) {
+		const item = content[i];
+		if (item.type !== "text") continue;
+		// A raw slice can start inside an OSC hyperlink. Normalize CR progress and
+		// discard styling before deciding whether the last line is visible.
+		const raw = beforePendingOsc(item.text).trimEnd();
+		if (!raw) continue;
+		let tail = terminalText(extractCleanTail(raw, TITLE_CHARS)).trimEnd();
+		if (!tail && raw.length > TITLE_CHARS) {
+			// A long run of blank, styled lines can fill the entire tail window.
+			tail = sliceTailWellFormed(terminalText(raw).trimEnd(), TITLE_CHARS);
+		}
+		if (tail) return tail.slice(tail.lastIndexOf("\n") + 1);
+	}
+	return "";
+}
+
+function renderers(
+	name: string,
+	fullscreen: () => boolean,
+	requestFrame?: () => void,
+	native?: ToolRenderers,
+	compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG,
+): ToolRenderers {
 	const shell = commandShells.get(name);
 	const executionStyle = executionTools.has(name);
 	const agent = name === "Agent" || name === "SubagentWorkflow";
@@ -2576,6 +2619,7 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 			const body = nativeCall && renderNativeBody(context, ctx => nativeCall(value, theme, ctx));
 			const hasNativeUi = Boolean(body || (nativeResult && !agent));
 			const full = fullscreen();
+			const isCompact = compact().enabled;
 			let meta = toolMeta.get(context.state);
 			if (!meta) {
 				meta = {};
@@ -2590,13 +2634,15 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 				if (body) {
 					blocks.push(block("", "toolOutput", { native: body, rail: "borderMuted" }));
 				} else if (shell && args.command && !folded) {
-					const command = string(args.command);
-					blocks.push(preview(context.expanded ? command : scriptHeader(command, false).rest, "mdCode", context.expanded ? undefined : 2, {
-						rail: context.isError ? "error" : context.isPartial ? "accent" : "borderMuted", shell,
-					}));
-					if (name === "bg_run" && context.expanded) {
-						if (string(args.cwd)) blocks.push(preview(`Working directory · ${args.cwd}`, "muted"));
-						if (string(args.wake_on)) blocks.push(preview(`Wake on · ${args.wake_on}`, "muted"));
+					if (!(isCompact && context.isPartial && !context.expanded && !effectiveFailed)) {
+						const command = string(args.command);
+						blocks.push(preview(context.expanded ? command : scriptHeader(command, false).rest, "mdCode", context.expanded ? undefined : 2, {
+							rail: context.isError ? "error" : context.isPartial ? "accent" : "borderMuted", shell,
+						}));
+						if (name === "bg_run" && context.expanded) {
+							if (string(args.cwd)) blocks.push(preview(`Working directory · ${args.cwd}`, "muted"));
+							if (string(args.wake_on)) blocks.push(preview(`Wake on · ${args.wake_on}`, "muted"));
+						}
 					}
 				} else if (context.expanded && agentActions.has(name)) {
 					const { prompt, message, script, ...options } = args;
@@ -2627,6 +2673,8 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 		renderResult(result, { expanded, isPartial }, theme, context: Context) {
 			const details = fields(result.details);
 			const framed = fullscreen();
+			const compactCfg = compact();
+			const isCompact = compactCfg.enabled;
 			const status = name === "Agent" ? string(details.status) : "";
 			const failed = context.isError || status === "error";
 			const diff = name === "edit" ? string(details.diff) : "";
@@ -2692,15 +2740,30 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 					separateResult: true, frameColor: "borderMuted", codemodeCache: undefined, requestFrame,
 				});
 			}
+			const compactLive = isCompact && isPartial && !expanded && !failed;
+			if (compactLive && !compactCfg.streamingPreview) {
+				return rows(theme, context, [], framed, true, { separateResult: true, requestFrame });
+			}
 			const prevCodemode = context.lastComponent instanceof ToolRows ? context.lastComponent.codemodeCache : undefined;
 			const codemode = name === "codemode" ? codemodeCalls(details, expanded, isPartial, context.cwd, background, prevCodemode) : undefined;
-			const blocks = codemode?.blocks ?? [];
-			const callBlockCount = blocks.length;
 			const summary = name === "Agent" && !context.isError ? agentStatusBlock(details, expanded) : undefined;
-			if (summary) blocks.push(summary);
 			const hiddenRead = name === "read" && !context.isError && !expanded;
 			const emptyShell = framed && details.slateEmptyShellOutput === true && shell && hasEmptyShellPlaceholder(result.content);
 			const hideOutput = emptyShell || hiddenRead || (name === "codemode" && isPartial);
+			if (compactLive) {
+				// Plain blocks fit one row without wrapping or adding a disclosure hint.
+				// Metadata stays available in the expanded and completed views.
+				const lastCall = codemode?.blocks.at(-1);
+				const line = summary?.text ?? (hideOutput ? "" : lastNonEmptyTailLine(result.content));
+				const live = lastCall?.header ? lastCall : line ? block(line, summary?.color ?? color, { background }) : undefined;
+				return rows(theme, context, live ? [live] : [], framed, true, {
+					separateResult: true, suppressSeparator: true, frameColor: summary?.color ?? "accent",
+					codemodeCache: codemode?.cache, requestFrame,
+				});
+			}
+			const blocks = codemode?.blocks ?? [];
+			const callBlockCount = blocks.length;
+			if (summary) blocks.push(summary);
 			const useHeadTail = executionStyle && !expanded && !failed;
 			const keepEnd = !expanded && !useHeadTail && (executionStyle || failed);
 			let maxChars = expanded ? Infinity : PREVIEW_CHARS;
@@ -2763,7 +2826,7 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 							tailCutLine: output.tailCutLine,
 							tailCutOffsetFromEnd: output.tailCutOffsetFromEnd,
 						});
-						if (framed) blocks.push(block(""));
+						if (framed && !isCompact) blocks.push(block(""));
 					}
 					blocks.push(preview(shellSplit.status, "error", undefined, { rail: "error", background: undefined }));
 				} else {
@@ -2799,6 +2862,7 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 			}
 			return rows(theme, context, blocks, framed, true, {
 				separateResult: true,
+				suppressSeparator: isCompact && failed && !expanded,
 				frameColor: summary?.color ?? (failed ? "error" : isPartial ? "accent" : "borderMuted"),
 				codemodeCache: codemode?.cache,
 				requestFrame,
@@ -2809,7 +2873,13 @@ function renderers(name: string, fullscreen: () => boolean, requestFrame?: () =>
 
 const styledPiTools = new Set(["read", "edit", "write", "ls", "find", "grep", "codemode", ...executionTools]);
 
-export function resolveToolRenderer(name: string, next: Parameters<ToolRendererResolver>[1], fullscreen = () => true, requestFrame?: () => void): ToolRenderers {
-	if (name === "Agent" || name === "SubagentWorkflow") return renderers(name, fullscreen, requestFrame, { renderResult: next()?.renderResult });
-	return renderers(name, fullscreen, requestFrame, styledPiTools.has(name) ? undefined : next());
+export function resolveToolRenderer(
+	name: string,
+	next: Parameters<ToolRendererResolver>[1],
+	fullscreen = () => true,
+	requestFrame?: () => void,
+	compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG,
+): ToolRenderers {
+	if (name === "Agent" || name === "SubagentWorkflow") return renderers(name, fullscreen, requestFrame, { renderResult: next()?.renderResult }, compact);
+	return renderers(name, fullscreen, requestFrame, styledPiTools.has(name) ? undefined : next(), compact);
 }
