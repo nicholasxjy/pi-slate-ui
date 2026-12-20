@@ -939,7 +939,8 @@ export function terminalText(text: string): string {
 }
 
 export function singleLine(text: string): string {
-	return terminalText(text.slice(0, TITLE_CHARS)).replace(/\n+/g, " ").trim();
+	// Strip complete control sequences before cutting the visible text, including long OSC 8 URLs.
+	return terminalText(stripEscapeSeqs(text, TITLE_CHARS)).replace(/\n+/g, " ").trim();
 }
 
 export function duration(ms: number): string {
@@ -1867,8 +1868,18 @@ function scriptHeader(source: string, javascript: boolean): { summary: string; r
 	return { summary: singleLine(match[1]), rest: source.slice(match[0].length) };
 }
 
-function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { text: string; verb: string; path?: string } {
+// Keep explicit summaries separate from transcript fallbacks such as commands and prompts.
+export function toolStepSummary(name: string, input: unknown): string {
+	const args = fields(input);
 	const description = singleLine(string(args.description)) || singleLine(string(args.summary));
+	if (description) return description;
+	if (commandShells.has(name)) return scriptHeader(string(args.command), false).summary;
+	if (name === "codemode") return scriptHeader(string(args.code), true).summary;
+	return "";
+}
+
+function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { text: string; verb: string; path?: string } {
+	const description = toolStepSummary(name, args);
 	const file = string(args.path) || string(args.file_path);
 	const path = pathLabel(file, cwd);
 	const note = description ? ` · ${description}` : "";
@@ -1920,7 +1931,7 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 	if (commandShells.has(name)) {
 		const command = string(args.command);
 		const firstLine = command.slice(0, TITLE_CHARS).trimStart().split(/\r?\n/, 1)[0];
-		const summary = description || scriptHeader(command, false).summary || singleLine(firstLine) || "shell command";
+		const summary = description || singleLine(firstLine) || "shell command";
 		if (name === "bg_run") return { text: `Start in background · ${summary}`, verb: "Start in background" };
 		return { text: `${runVerb} ${summary}`, verb: runVerb };
 	}
@@ -1933,7 +1944,7 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 		return { text: `${verb} background job ${id}`.trimEnd() + tail, verb };
 	}
 	if (name === "codemode") {
-		const summary = description || scriptHeader(string(args.code), true).summary || "Run JavaScript";
+		const summary = description || "Run JavaScript";
 		return { text: `Code Mode · ${summary}`, verb: "Code Mode" };
 	}
 	const subject = description || path || string(args.query) || string(args.url) || string(args.name) || string(args.command);

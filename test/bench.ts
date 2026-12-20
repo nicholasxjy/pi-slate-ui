@@ -3,6 +3,7 @@ import { Container, type MarkdownTheme, type TUI } from "@earendil-works/pi-tui"
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { formatStatuslineRows, slateTheme } from "../src/appearance.ts";
 import { ThinkingTranscript } from "../src/thinking.ts";
+import { ToolActivity } from "../src/tool-activity.ts";
 import { resolveToolRenderer } from "../src/tools.ts";
 import { context, testTheme } from "./fixtures.ts";
 
@@ -39,6 +40,24 @@ measure("Expanded live Codemode update (100 cols)", 1200, (index) => {
 	liveContext.lastComponent = component;
 	return component.render(100);
 });
+
+for (const count of [200, 1600]) {
+	const activity = new ToolActivity();
+	activity.start({ type: "tool_execution_start", toolCallId: "root", toolName: "codemode", args: {} }, true);
+	const children = Array.from({ length: count }, (_, i) => ({
+		toolCallId: String(i), parentToolCallId: "root", toolName: "read",
+	}));
+	measure(`Title lookup during a burst of ${count} unlabelled child calls`, 50, () => {
+		for (const child of children) {
+			activity.start({ ...child, type: "tool_execution_start", args: {} }, true);
+			void activity.summary;
+		}
+		for (const child of children) {
+			activity.end({ ...child, result: {} });
+			void activity.summary;
+		}
+	});
+}
 
 const flatTexts = Array.from({ length: 2000 }, (_v, index) => {
 	const s = `${chunk}progress ${index}`;

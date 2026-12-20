@@ -133,7 +133,8 @@ class PiTerminal:
         self.launch()
 
     def launch(self, *, fixture=True):
-        extensions = ["-e", str(self.extension)] if self.extension else []
+        entries = self.extension if isinstance(self.extension, tuple) else (self.extension,)
+        extensions = [arg for entry in entries if entry for arg in ("-e", str(entry))]
         if not self.package:
             extensions.insert(0, "-ne")
         tools = ["read", "bash", "codemode"]
@@ -159,6 +160,9 @@ class PiTerminal:
         # tmux interprets VT control sequences and returns the active grid.
         flags = "-eNp" if styled else "-p"
         return self.run("capture-pane", flags, "-t", self.target)
+
+    def title(self):
+        return self.run("display-message", "-p", "-t", self.target, "#{pane_title}").strip()
 
     def key(self, *keys):
         self.run("send-keys", "-t", self.target, *keys)
@@ -965,6 +969,103 @@ def new_then_resume(term, *, finished=ANSWER_FINISHED, before_resume=None):
         finished in screen and "Resumed session" in screen
         and (term.mode == "regular" or empty_composer(screen, WIDE))
     ))
+
+
+def prepare_title(term):
+    (term.workspace / "pty-shell-wave.sh").write_text(
+        'touch "$1.started"\nwhile [ ! -f "$1.done" ]; do sleep 0.05; done\nexit "$2"\n', encoding="utf-8",
+    )
+
+
+def verify_titles(pi, tmux):
+    lifecycle = HERE / "title-lifecycle.mjs"
+    for entries in ((lifecycle, EXTENSION), (EXTENSION, lifecycle)):
+        with terminal(pi, tmux, entries, prepare=prepare_title) as term:
+            gate = term.workspace / "build.done"
+            native = f"π - {SESSION_NAME} - workspace"
+            term.wait(f"Build after startup with {entries[0].name} first", lambda s: (
+                (term.workspace / "startup.done").exists() and empty_composer(s, WIDE)
+            ))
+            actual = term.title()
+            assert actual == "Build", f"{entries[0].name} first: expected Build after startup, got {actual!r}"
+            gate.touch()
+            term.wait("native title after startup task", lambda s: FINISHED in s and term.title() == native)
+            if entries[0] == lifecycle:
+                gate.unlink()
+                term.type("PTY rename title")
+                term.key("Enter")
+                term.wait("summary before rename", lambda _: term.title() == "Build")
+                gate.touch()
+                term.wait("latest native title after delayed rename", lambda s: (
+                    (term.workspace / "rename.delivered").exists() and s.count(FINISHED) == 2
+                    and term.title() == "π - Renamed - workspace"
+                ))
+            else:
+                term.type("PTY parallel title")
+                term.key("Enter")
+                term.wait("parallel empty IDs", lambda _: all(
+                    (term.workspace / f"{name}.started").exists() for name in ("Long", "Short")
+                ) and term.title() == "Long")
+                (term.workspace / "Short.done").touch()
+                term.wait("short tool completed", lambda _: (term.workspace / "short.finished").exists())
+                actual = term.title()
+                assert actual == "Long", f"expected Long after Short ended, got {actual!r}"
+                (term.workspace / "Long.done").touch()
+                term.wait("native title after parallel tools", lambda s: s.count(FINISHED) == 2 and term.title() == native)
+    print("PASS startup title in both extension orders, delayed rename and parallel empty IDs", flush=True)
+    with terminal(pi, tmux, EXTENSION, prepare=prepare_title) as term:
+        verify_terminal_title(term)
+
+
+def verify_terminal_title(term):
+    title = term.title
+
+    def submit(text):
+        term.type(text)
+        term.key("Enter")
+
+    def gate(name):
+        return term.workspace / f"{name}.done"
+
+    wait_for_welcome(term)
+    native = title()
+    assert native == f"π - {SESSION_NAME} - workspace", native
+    submit("PTY exercise title")
+    term.wait("parallel tools and a nested shell", lambda _: (
+        (term.workspace / "nested.started").exists() and (term.workspace / "shell.started").exists()
+        and title() == "检查配置"
+    ))
+    gate("shell").touch()
+    term.wait("nested summary when Code Mode has none", lambda _: title() == "Check nested output")
+    gate("nested").touch()
+    term.wait("native title after completion", lambda s: FINISHED in s and title() == native)
+    new_then_resume(term, finished=FINISHED)
+    assert title() == native, title()
+
+    submit("PTY shell wave error")
+    term.wait("safe fallback for an unannotated command", lambda _: title() == "Running shell")
+    gate("model-error").touch()
+    term.wait("native title after failure", lambda s: "model-error" in s and title() == native)
+    submit("PTY shell wave ok")
+    term.wait("next command in the resumed session", lambda _: title() == "Running shell")
+    term.key("Escape")
+    term.wait("native title after cancellation", lambda s: "Interrupted after" in s and title() == native)
+
+    settings = term.root / "agent" / "settings.json"
+    settings.write_text(json.dumps({**json.loads(settings.read_text()), "terminalTitle": False}), encoding="utf-8")
+    submit("/reload")
+    term.wait("reload with terminalTitle disabled", lambda s: "Reloaded keybindings" in s)
+    # A pane snapshot alone would miss a title briefly written and then restored.
+    output = term.root / "title-output"
+    term.run("pipe-pane", "-O", "-t", term.target, f"tee {output} >/dev/null")
+    submit(PROMPT)
+    term.wait("tools finish with title disabled", lambda s: (
+        "Read the nested fixture" in s and FINISHED in s.split("Read the nested fixture", 1)[1]
+    ))
+    term.wait("captured final PTY output", lambda _: output.exists() and FINISHED.encode() in output.read_bytes())
+    assert not re.search(rb"\x1b\][012];", output.read_bytes()), "title written while disabled"
+    assert title() == native, title()
+    print("PASS terminal title summaries, parallel and nested tools, resume, failure, interruption and opt-out", flush=True)
 
 
 def verify_skill_browser(term):
@@ -1858,7 +1959,7 @@ def main():
     options.add_argument("--git-header", action="store_true", help="Run only the Git header scenario")
     options.add_argument("--sticky-statusline", action="store_true", help="Run only the sticky prompt and statusline scenario")
     options.add_argument("--ui-audit", action="store_true", help="Run only the welcome and editor audit scenarios")
-    options.add_argument("--scenario", choices=("skill",), help="Run only the selected scenario")
+    options.add_argument("--scenario", choices=("skill", "title"), help="Run only the selected scenario")
     args = parser.parse_args()
     pi = executable(os.environ.get("PI_BIN", "pi"))
     tmux = executable("tmux")
@@ -1876,6 +1977,9 @@ def main():
     if args.sticky_statusline:
         with terminal(pi, tmux, EXTENSION, workspace_name="workspace-sticky-fixture") as term:
             verify_sticky_and_statusline(term)
+        return
+    if args.scenario == "title":
+        verify_titles(pi, tmux)
         return
     if args.scenario == "skill":
         with terminal(pi, tmux, None, mode="regular", package=PROJECT, skill=True) as term:
@@ -1896,6 +2000,7 @@ def main():
     if args.plugin_transcript:
         return
     verify_render_hooks(pi, tmux)
+    verify_titles(pi, tmux)
     verify_git_header(pi, tmux)
     with terminal(pi, tmux, EXTENSION, workspace_name="workspace-sticky-fixture") as term:
         verify_sticky_and_statusline(term)

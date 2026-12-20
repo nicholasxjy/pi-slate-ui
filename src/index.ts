@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI, ExtensionContext, KeybindingsManager, ToolExecutionEndEvent, ToolExecutionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
 import { footer, resolveThemeAlias, type SessionTokenStats, slateTheme, themeNames, workspacePath } from "./appearance.ts";
@@ -11,7 +13,9 @@ import { installPromptDisplay } from "./prompt-display.ts";
 import { installSkillBrowser } from "./skill-browser.ts";
 import { installSkillCommands } from "./skill-commands.ts";
 import { installStickyPrompt, type StickyPromptController } from "./sticky-prompt.ts";
+import { createTerminalTitle } from "./terminal-title.ts";
 import { ThinkingTranscript } from "./thinking.ts";
+import { ToolActivity } from "./tool-activity.ts";
 import { duration, markEmptyShellOutput, resolveToolRenderer, singleLine } from "./tools.ts";
 
 const WORK_ENTRY = "pi-slate-ui:work-duration";
@@ -52,7 +56,8 @@ export default function slateUI(pi: ExtensionAPI): void {
 	let stickyPrompt: StickyPromptController | undefined;
 	let editorKeys: KeybindingsManager | undefined;
 	let started: number | undefined;
-	const activeTools = new Map<string, string>();
+	const activeTools = new ToolActivity();
+	let terminalTitle: ReturnType<typeof createTerminalTitle> | undefined;
 	let transcript: ThinkingTranscript | undefined;
 	let gitDiff: ReturnType<typeof watchGitDiff> | undefined;
 	let branchUnsubscribe: (() => void) | undefined;
@@ -113,26 +118,9 @@ export default function slateUI(pi: ExtensionAPI): void {
 		return stats;
 	}
 
-	function toolPhaseLabel(name: string): string {
-		switch (name) {
-			case "read": return "Reading";
-			case "edit": return "Editing";
-			case "write": return "Writing";
-			case "grep":
-			case "search":
-			case "find":
-			case "glob":
-			case "ls": return "Searching";
-			case "bash":
-			case "powershell":
-			case "bg_run": return "Running shell";
-			case "codemode": return "Running Code Mode";
-			default: return `Running ${singleLine(name)}`;
-		}
-	}
-
 	function syncLiveActivity(ctx: ExtensionContext): void {
 		if (ctx.mode !== "tui") return;
+		terminalTitle?.update(activeTools);
 		const thinkingSince = transcript?.thinkingSince;
 		if (thinkingSince !== undefined) {
 			ctx.ui.setWorkingMessage("Thinking…");
@@ -141,17 +129,13 @@ export default function slateUI(pi: ExtensionAPI): void {
 			return;
 		}
 		editor?.setThinkingSince();
-		if (started === undefined && activeTools.size === 0) {
+		const phase = activeTools.phase;
+		if (started === undefined && !phase) {
 			ctx.ui.setWorkingMessage("Working");
 			editor?.setActivity(undefined);
 			return;
 		}
-		let label = "Working";
-		if (activeTools.size === 1) {
-			label = activeTools.values().next().value ?? "Working";
-		} else if (activeTools.size > 1) {
-			label = `Running ${activeTools.size} tools`;
-		}
+		const label = phase ?? "Working";
 		ctx.ui.setWorkingMessage(label);
 		editor?.setActivity(label, started ?? performance.now());
 	}
@@ -177,7 +161,14 @@ export default function slateUI(pi: ExtensionAPI): void {
 	}
 
 	pi.registerToolRenderer((name, next) => resolveToolRenderer(name, next, () => tui?.mode !== "regular", requestToolFrame));
-	pi.on("tool_result", (event, ctx) => ctx.mode === "tui" ? markEmptyShellOutput(event) : undefined);
+	pi.on("tool_call", (event, ctx) => {
+		if (ctx.mode === "tui" && terminalTitle) activeTools.prepare(event);
+	});
+	pi.on("tool_result", (event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		if (terminalTitle) activeTools.result(event);
+		return markEmptyShellOutput(event);
+	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		event.systemPromptOptions.promptGuidelines.push(
@@ -200,11 +191,12 @@ export default function slateUI(pi: ExtensionAPI): void {
 		if (ctx.mode !== "tui") return;
 		disposeGitWatchers();
 		cachedStats = undefined;
-		const populated = hasTranscript(ctx);
-		const welcome = (event.reason === "startup" || event.reason === "new") && !populated;
-		started = undefined;
-		activeTools.clear();
-		editor?.setActivity(undefined);
+		// An earlier session_start handler may already have submitted a prompt.
+		const welcome = started === undefined && (event.reason === "startup" || event.reason === "new") && !hasTranscript(ctx);
+		if (started === undefined) {
+			activeTools.clear();
+			editor?.setActivity(undefined);
+		}
 		syncDefaultPalette(pi, ctx);
 		ctx.ui.setWorkingIndicator({ frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], intervalMs: 80 });
 		ctx.ui.setWorkingMessage("Working");
@@ -257,6 +249,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 			stickyPrompt = installStickyPrompt(instance, () => ctx.ui.theme);
 			cancelToolFrame();
 			tui = instance;
+			terminalTitle?.guardTerminal(instance.terminal);
 			editorKeys = keybindings;
 			editor = new SlateEditor(instance, editorTheme, keybindings, () => ctx.ui.theme,
 				data => (header?.handleWelcomeInput(data) ?? false) ||
@@ -266,6 +259,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 				() => header?.clearSelection(),
 				skillCommands.tokens, skillCommands.hint,
 			);
+			if (started !== undefined) syncLiveActivity(ctx);
 			return editor;
 		});
 
@@ -321,6 +315,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 		refreshContext(ctx);
 	});
 
+	pi.on("session_info_changed", () => terminalTitle?.onSessionInfoChanged());
 	pi.on("message_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		if (event.message.role === "user") transcript?.startUserMessage(event.message, header);
@@ -340,15 +335,20 @@ export default function slateUI(pi: ExtensionAPI): void {
 		transcript.updateMessage(event.message, "message_end");
 		if (wasThinking) syncLiveActivity(ctx);
 	});
-	pi.on("tool_execution_start", (event, ctx) => {
-		if (ctx.mode !== "tui" || event.parentToolCallId) return;
-		activeTools.set(event.toolCallId, toolPhaseLabel(event.toolName));
+	function onToolActivity(event: ToolExecutionStartEvent | ToolExecutionEndEvent, ctx: ExtensionContext): void {
+		if (ctx.mode !== "tui") return;
+		const nested = event.parentToolCallId !== undefined;
+		if (nested && !terminalTitle) return;
+		if (event.type === "tool_execution_start") activeTools.start(event, !!terminalTitle);
+		else if (!activeTools.end(event)) return;
+		if (nested) {
+			terminalTitle?.update(activeTools);
+			return;
+		}
 		syncLiveActivity(ctx);
-	});
-	pi.on("tool_execution_end", (event, ctx) => {
-		if (ctx.mode !== "tui" || event.parentToolCallId) return;
-		if (activeTools.delete(event.toolCallId)) syncLiveActivity(ctx);
-	});
+	}
+	pi.on("tool_execution_start", onToolActivity);
+	pi.on("tool_execution_end", onToolActivity);
 	pi.on("turn_end", (event, ctx) => {
 		if (ctx.mode === "tui" && event.message.role === "assistant") {
 			transcript?.save(event.message, event.messageEntryId);
@@ -359,7 +359,14 @@ export default function slateUI(pi: ExtensionAPI): void {
 	pi.on("agent_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		header?.setWelcome(false);
-		started ??= performance.now();
+		if (started === undefined) {
+			started = performance.now();
+			const settings = pi.getSettings();
+			if (!("terminalTitle" in settings && settings.terminalTitle === false)) {
+				terminalTitle = createTerminalTitle(ctx);
+				if (tui) terminalTitle.guardTerminal(tui.terminal);
+			}
+		}
 		syncLiveActivity(ctx);
 		tui?.requestRender();
 	});
@@ -369,6 +376,8 @@ export default function slateUI(pi: ExtensionAPI): void {
 		const start = started;
 		started = undefined;
 		activeTools.clear();
+		terminalTitle?.restore();
+		terminalTitle = undefined;
 		syncLiveActivity(ctx);
 		if (start !== undefined) {
 			pi.appendEntry(WORK_ENTRY, { ms: Math.round(performance.now() - start), aborted: event.aborted });
@@ -386,6 +395,8 @@ export default function slateUI(pi: ExtensionAPI): void {
 		if (ctx.mode === "tui") tui?.requestRender();
 	});
 	pi.on("session_shutdown", () => {
+		terminalTitle?.restore();
+		terminalTitle = undefined;
 		cancelToolFrame();
 		disposeGitWatchers();
 		header?.dispose();

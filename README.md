@@ -29,6 +29,20 @@ Add `-l` to install for the current project only. From a local checkout, run `pi
 
 For persistent settings such as `theme` (`slate-dark`, `slate-light`, or `system`) and `tuiMode`, edit `~/.pi/agent/settings.json` or the project's `.pi/settings.json`. [Pi settings](https://docs.pi.dev/latest/settings)
 
+### Terminal title
+
+In interactive sessions, Slate shows the current step in the terminal title by default. It uses the tool's `description`, `summary`, or leading `# Summary:` (shell) or `// Summary:` (Code Mode) comment. Keep sensitive information out of summaries.
+
+When tools run in parallel, Slate keeps the first active top-level summary visible. If none is available, it uses a nested summary or a short action such as `Reading`. Between steps it shows `Working`. Slate restores Pi's session and directory title when the run ends, including after an error or interruption.
+
+To leave the title entirely to Pi, add this top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`.
+
+```json
+{
+  "terminalTitle": false
+}
+```
+
 ## Development
 
 ```sh

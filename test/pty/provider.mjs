@@ -49,6 +49,25 @@ const calls = [
   { type: "toolCall", id: "pty-code", name: "codemode", arguments: { code: script } },
 ];
 
+const buildCall = {
+  type: "toolCall", id: "pty-build", name: "bash",
+  arguments: { command: "# Summary: Build\nsh pty-shell-wave.sh build 0" },
+};
+const parallelCalls = ["Long", "Short"].map(name => ({
+  type: "toolCall", id: "", name: "bash",
+  arguments: { command: `# Summary: ${name}\nsh pty-shell-wave.sh ${name} 0` },
+}));
+const titleCalls = [
+  {
+    type: "toolCall", id: "pty-title-shell", name: "bash",
+    arguments: { command: "# Summary: 检查配置\nsh pty-shell-wave.sh shell 0" },
+  },
+  {
+    type: "toolCall", id: "pty-title-code", name: "codemode",
+    arguments: { code: 'await tools.bash({ command: "# Summary: Check nested output\\nsh pty-shell-wave.sh nested 0" });' },
+  },
+];
+
 const transcriptPrompt = "PTY exercise plugin transcript";
 const errorTurnPrompt = "PTY exercise edit and error";
 const shellWaveFixtures = [0, 7].map((exitCode) => {
@@ -296,6 +315,10 @@ export default function (pi) {
       if (skill) appendFileSync("skill-input.jsonl", JSON.stringify([userText]) + "\n");
       if (inlineUsers.includes(inlineSkillPrompt)) appendFileSync("skill-input.jsonl", JSON.stringify(inlineUsers) + "\n");
       const fixtureCalls = [
+        ["PTY startup title", [buildCall]],
+        ["PTY rename title", [{ ...buildCall, id: "pty-rename" }]],
+        ["PTY parallel title", parallelCalls],
+        ["PTY exercise title", titleCalls],
         [transcriptPrompt, transcriptCalls],
         [errorTurnPrompt, errorTurnCalls],
         ...shellWaveFixtures,
@@ -306,7 +329,7 @@ export default function (pi) {
       const [fixturePrompt, activeCalls] = fixtureCalls.find(([input, toolCalls]) => (
         input === userText || toolCalls.some(({ id }) => id === last?.toolCallId)
       )) ?? [prompt, calls];
-      const index = activeCalls.findIndex((call) => call.id === last?.toolCallId);
+      const index = activeCalls.findLastIndex((call) => call.id === last?.toolCallId);
       const expectedError = ["pty-dial-failure", "pty-err-bash", "pty-wave-model-error"].includes(activeCalls[index]?.id);
       const validResult = last?.role === "toolResult" && index !== -1 && Boolean(last.isError) === expectedError;
       const call = inlineSkill ? skillRead : last?.role === "user" && userText === fixturePrompt
@@ -364,10 +387,13 @@ export default function (pi) {
         return stream;
       }
       if (call) {
-        message.content.push({ ...call, arguments: {} });
-        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-        message.content[0] = call;
-        stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: call, partial: message });
+        for (const toolCall of activeCalls === titleCalls || activeCalls === parallelCalls ? activeCalls : [call]) {
+          const contentIndex = message.content.length;
+          message.content.push({ ...toolCall, arguments: {} });
+          stream.push({ type: "toolcall_start", contentIndex, partial: message });
+          message.content[contentIndex] = toolCall;
+          stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: message });
+        }
       } else {
         const block = { type: "text", text: "" };
         message.content.push(block);
