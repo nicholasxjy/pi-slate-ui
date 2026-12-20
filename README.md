@@ -31,17 +31,40 @@ For persistent settings such as `theme` (`slate-dark`, `slate-light`, or `system
 
 ### Terminal title
 
-In interactive sessions, Slate shows the current step in the terminal title by default. It uses the tool's `description`, `summary`, or leading `# Summary:` (shell) or `// Summary:` (Code Mode) comment. Keep sensitive information out of summaries.
+In interactive sessions, Slate turns the terminal title into a compact multi-tab status indicator:
 
-When tools run in parallel, Slate keeps the first active top-level summary visible. If none is available, it uses a nested summary or a short action such as `Reading`. Between steps it shows `Working`. Slate restores Pi's session and directory title when the run ends, including after an error or interruption.
+- `●` active tool or working state (uses the tool's `description`, `summary`, or leading `# Summary:` / `// Summary:` comment)
+- `◇` thinking
+- `◆` waiting on a confirmation, selection, or input dialog (shows only the dialog type: `Confirm`, `Select`, `Input`, or `Waiting`)
+- `↻` compacting context
+- `✓` / `✗` / `⊘` completed, failed or truncated (`✗ Error` / `✗ Truncated`), or interrupted outcome (kept until your next keypress or input, then restored to Pi's native title)
 
-To leave the title entirely to Pi, add this top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`.
+By default, titles lead with the state and step followed by the session name or directory (`● Build · pi-slate-ui`), keeping the primary slot compact in narrow tabs while letting wide titlebars expand up to 80 cells. Slate does not read raw file paths, basenames, shell commands, user prompts, dialog text, or error details into the title and filters common credential patterns. Because arbitrary explicit summaries (`description`, `summary`, `# Summary:`, `// Summary:`) can still appear (for example, custom flags like `curl -u user:pass`), avoid putting sensitive information in summaries.
+
+To disable Slate's title handling entirely, add this top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`:
 
 ```json
 {
   "terminalTitle": false
 }
 ```
+
+Or customize it with an object (all fields are optional):
+
+```json
+{
+  "terminalTitle": {
+    "enabled": true,
+    "layout": "action-first",
+    "persistOutcome": "all",
+    "glyphs": "unicode"
+  }
+}
+```
+
+- `layout`: `"action-first"` (default), `"context-first"`, or `"action-only"`
+- `persistOutcome`: `"all"` (default), `"attention"` (errors and interruptions only), or `"none"` (restore immediately)
+- `glyphs`: `"unicode"` (default), `"attention"` (`◆` / `✗` / `⊘` only), or `"none"`
 
 ## Development
 

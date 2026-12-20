@@ -3,9 +3,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { hyperlink, visibleWidth } from "@earendil-works/pi-tui";
-import { createTerminalTitle, readAppTitle } from "../src/terminal-title.ts";
+import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { hyperlink, truncateToWidth, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import slateUI from "../src/index.ts";
+import {
+	createTerminalTitle,
+	formatTerminalTitle,
+	isUserInteractionInput,
+	parseTerminalTitleConfig,
+	readAppTitle,
+	type TerminalTitleConfig,
+} from "../src/terminal-title.ts";
 import { ToolActivity } from "../src/tool-activity.ts";
 import { toolStepSummary } from "../src/tools.ts";
 
@@ -27,19 +35,137 @@ test("step summaries share the transcript's explicit fields and script directive
 	assert.equal(toolStepSummary("plugin", { description: link }), "Read docs");
 });
 
-function fixture(t: TestContext, prefix = "π") {
+test("parseTerminalTitleConfig handles booleans, objects, and invalid fields", () => {
+	const defaults: TerminalTitleConfig = {
+		enabled: true,
+		layout: "action-first",
+		persistOutcome: "all",
+		glyphs: "unicode",
+	};
+	assert.deepEqual(parseTerminalTitleConfig(undefined), defaults);
+	assert.deepEqual(parseTerminalTitleConfig(true), defaults);
+	assert.deepEqual(parseTerminalTitleConfig(false), { ...defaults, enabled: false });
+	assert.deepEqual(parseTerminalTitleConfig({ enabled: false }), { ...defaults, enabled: false });
+	assert.deepEqual(parseTerminalTitleConfig("invalid"), defaults);
+	assert.deepEqual(parseTerminalTitleConfig(["action-only"]), defaults);
+	assert.deepEqual(
+		parseTerminalTitleConfig({ layout: "context-first", persistOutcome: "attention", glyphs: "none" }),
+		{ enabled: true, layout: "context-first", persistOutcome: "attention", glyphs: "none" },
+	);
+	assert.deepEqual(
+		parseTerminalTitleConfig({ layout: "bogus", persistOutcome: 42, glyphs: null }),
+		defaults,
+	);
+});
+
+test("formatTerminalTitle enforces soft primary budgets and 80-cell cap across widths and layouts", () => {
+	const state = { kind: "summary" as const, text: "检查配置并运行集成测试" };
+	const anchor = "fix-oauth-refresh";
+	const actionFirst = formatTerminalTitle(state, anchor, {
+		enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode",
+	});
+	const contextFirst = formatTerminalTitle(state, anchor, {
+		enabled: true, layout: "context-first", persistOutcome: "all", glyphs: "unicode",
+	});
+	const actionOnly = formatTerminalTitle(state, anchor, {
+		enabled: true, layout: "action-only", persistOutcome: "all", glyphs: "unicode",
+	});
+	assert.ok(visibleWidth(actionFirst) <= 80);
+	assert.ok(visibleWidth(contextFirst) <= 80);
+	assert.ok(visibleWidth(actionOnly) <= 80);
+	// Soft primary budget keeps both slots visible in 28-36 cell tabs.
+	assert.ok(actionFirst.startsWith("● 检查配置并运行集成… · fix-oauth-refresh"), actionFirst);
+	assert.ok(contextFirst.startsWith("● fix-oauth-ref… · 检查配置并运行集成测试"), contextFirst);
+	assert.equal(actionOnly, "● 检查配置并运行集成测试");
+	for (const width of [20, 28, 36, 80]) {
+		assert.ok(visibleWidth(truncateToWidth(actionFirst, width, "…")) <= width);
+		assert.ok(visibleWidth(truncateToWidth(contextFirst, width, "…")) <= width);
+	}
+	// Empty anchor drops the separator.
+	assert.equal(
+		formatTerminalTitle({ kind: "thinking", text: "Thinking" }, "", {
+			enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode",
+		}),
+		"◇ Thinking",
+	);
+	// Short combined title (<= 36 cells) skips primary truncation.
+	assert.equal(
+		formatTerminalTitle({ kind: "summary", text: "Build" }, "pi-slate-ui", {
+			enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode",
+		}),
+		"● Build · pi-slate-ui",
+	);
+	// Glyph modes.
+	assert.equal(
+		formatTerminalTitle({ kind: "working", text: "Working" }, "proj", {
+			enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "attention",
+		}),
+		"Working · proj",
+	);
+	assert.equal(
+		formatTerminalTitle({ kind: "blocked", text: "Confirm" }, "proj", {
+			enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "attention",
+		}),
+		"◆ Confirm · proj",
+	);
+	assert.equal(
+		formatTerminalTitle({ kind: "error", text: "Error" }, "proj", {
+			enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "none",
+		}),
+		"Error · proj",
+	);
+	// Wide Emoji + CJK title stays within 80 cells.
+	const wide = formatTerminalTitle(
+		{ kind: "summary", text: "🔧界".repeat(50) },
+		"very-long-session-name-".repeat(4),
+		{ enabled: true, layout: "action-first", persistOutcome: "all", glyphs: "unicode" },
+	);
+	assert.ok(visibleWidth(wide) <= 80);
+});
+
+test("isUserInteractionInput ignores non-interaction terminal sequences and accepts real input", () => {
+	assert.equal(isUserInteractionInput(""), false);
+	assert.equal(isUserInteractionInput("\x1b[27;1:3u"), false); // Kitty key release (Escape)
+	assert.equal(isUserInteractionInput("\x1b[97;1:3u"), false); // Kitty key release ('a')
+	assert.equal(isUserInteractionInput("\x1b[I"), false); // Focus in
+	assert.equal(isUserInteractionInput("\x1b[O"), false); // Focus out
+	assert.equal(isUserInteractionInput("\x1b]11;rgb:0000/0000/0000\x1b\\"), false); // OSC reply
+	assert.equal(isUserInteractionInput("\x1b[?62;22c"), false); // DA1 reply
+	assert.equal(isUserInteractionInput("\x1b[12;34R"), false); // CPR reply
+	assert.equal(isUserInteractionInput("\x1b[8;40;120t"), false); // Window size reply
+	assert.equal(isUserInteractionInput("\x1b[<35;10;5M"), false); // SGR mouse motion
+	assert.equal(isUserInteractionInput("\x1b[<0;10;5m"), false); // SGR mouse release
+
+	assert.equal(isUserInteractionInput("a"), true);
+	assert.equal(isUserInteractionInput("\r"), true);
+	assert.equal(isUserInteractionInput("\x1b"), true);
+	assert.equal(isUserInteractionInput("\x1b[27;1:1u"), true); // Kitty Escape press
+	assert.equal(isUserInteractionInput("\x1b[<0;10;5M"), true); // SGR mouse press
+});
+
+function fixture(
+	t: TestContext,
+	opts: string | { prefix?: string; config?: Partial<TerminalTitleConfig>; sessionName?: string } = {},
+) {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	t.mock.method(performance, "now", () => Date.now());
+	const prefix = typeof opts === "string" ? opts : (opts.prefix ?? "π");
+	const config = typeof opts === "object" ? opts.config : undefined;
+	let name: string | undefined = typeof opts === "object" ? opts.sessionName : undefined;
 	const writes: string[] = [];
-	let name: string | undefined;
 	const original = (text: string) => { writes.push(text); };
 	const terminal = { setTitle: original };
 	const title = createTerminalTitle({
 		ui: { setTitle: (text: string) => terminal.setTitle(text) },
 		sessionManager: { getSessionName: () => name, getCwd: () => "/tmp/project" },
-	} as unknown as ExtensionContext, prefix);
+	} as unknown as ExtensionContext, { prefix, config });
 	const activity = new ToolActivity();
-	const sync = () => title.update(activity);
+	let thinking = false;
+	const sync = () => title.updateActivity({ phase: activity.phase, summary: activity.summary, thinking });
+	function beginRun() {
+		title.onAgentStart();
+		sync();
+	}
 	function start(id: string, toolName: string, summary?: string, parentToolCallId?: string) {
 		activity.start({ type: "tool_execution_start", toolCallId: id, toolName, args: { summary }, parentToolCallId }, true);
 		sync();
@@ -47,41 +173,52 @@ function fixture(t: TestContext, prefix = "π") {
 	function end(id: string, toolName: string, parentToolCallId?: string) {
 		if (activity.end({ toolCallId: id, toolName, parentToolCallId, result: {} })) sync();
 	}
+	function setThinking(value: boolean) {
+		thinking = value;
+		sync();
+	}
 	return {
-		title, activity, start, end, sync, writes, terminal, original,
+		title, activity, beginRun, start, end, setThinking, sync, writes, terminal, original,
 		tick: (ms: number) => t.mock.timers.tick(ms),
 		rename(value: string, notify = true) {
 			name = value;
 			terminal.setTitle(`${prefix} - ${value} - project`);
 			if (notify) title.onSessionInfoChanged();
 		},
+		setName(value: string | undefined) {
+			name = value;
+		},
 	};
 }
 
 test("titles stay single-line, control-free, and within 80 cells after truncation", (t) => {
-	const { start, writes } = fixture(t);
+	const { beginRun, start, writes } = fixture(t);
+	beginRun();
 	start("a", "plugin", "\x1b[31m检查\x1b[0m\r\n\x1b]0;secret\x07API\u2028\u202e" + "🔧界".repeat(50));
-	assert.match(writes[0], /^检查 API (?:🔧界)*🔧?…$/u);
+	assert.match(writes[0], /^● 检查 API (?:🔧界)*🔧?… · project$/u);
 	assert.ok(visibleWidth(writes[0]) <= 80);
 });
 
 test("hidden and credential-bearing summaries fall back to a safe action or readable sibling", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	for (const summary of [
 		"API_KEY=private", "Send Bearer private", "Visit https://user:private@example.org",
 		"Login --password private", "Query --api-key private", "\u200b", "\u200c\u200d\u2060", "\u200b \u200b",
 	]) {
 		start("a", "bash", summary);
-		tick(100);
+		tick(250);
 		end("a", "bash");
 	}
 	start("a", "bash", "\u200b");
 	start("b", "read", "🧑‍💻 Read docs");
-	assert.deepEqual(writes, ["Running shell", "🧑‍💻 Read docs"]);
+	tick(250);
+	assert.deepEqual(writes, ["● Running shell · project", "● 🧑‍💻 Read docs · project"]);
 });
 
 test("parallel churn cannot postpone a long-running tool's title beyond the first window", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("long", "bash");
 	tick(40);
 	start("a", "read");
@@ -90,113 +227,656 @@ test("parallel churn cannot postpone a long-running tool's title beyond the firs
 	tick(19);
 	assert.deepEqual(writes, []);
 	tick(1);
-	assert.deepEqual(writes, ["Running 3 tools"]);
+	assert.deepEqual(writes, ["● Running 3 tools · project"]);
 	end("b", "read");
 	tick(40);
 	end("a", "read");
-	tick(60);
-	assert.deepEqual(writes, ["Running 3 tools", "Running shell"]);
+	tick(209);
+	assert.deepEqual(writes, ["● Running 3 tools · project"]);
+	tick(1);
+	assert.deepEqual(writes, ["● Running 3 tools · project", "● Running shell · project"]);
+});
+
+test("rapid annotated tool storm enforces 250ms minimum dwell to eliminate flashes", (t) => {
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
+	start("1", "bash", "Step 1");
+	assert.deepEqual(writes, ["● Step 1 · project"]);
+	tick(80);
+	end("1", "bash");
+	start("2", "bash", "Step 2");
+	tick(80);
+	end("2", "bash");
+	start("3", "bash", "Step 3");
+	tick(89);
+	assert.deepEqual(writes, ["● Step 1 · project"]);
+	tick(1);
+	assert.deepEqual(writes, ["● Step 1 · project", "● Step 3 · project"]);
+});
+
+test("state priority orders blocked > compacting > thinking > summary > phase > working > resting", (t) => {
+	const { title, beginRun, start, setThinking, writes, tick } = fixture(t);
+	beginRun();
+	start("a", "bash", "Build");
+	assert.equal(writes.at(-1), "● Build · project");
+
+	setThinking(true);
+	tick(250);
+	assert.equal(writes.at(-1), "◇ Thinking · project");
+
+	title.onCompactionStart();
+	tick(250);
+	assert.equal(writes.at(-1), "↻ Compacting · project");
+
+	// Blocked bypasses dwell and coalescing immediately (0ms), exposing only the dialog type.
+	title.onPromptStart({ kind: "confirm", title: "Allow deploy?\nsecret-details" });
+	assert.equal(writes.at(-1), "◆ Confirm · project");
+
+	// Exiting blocked returns immediately (0ms) to the next highest state.
+	title.onPromptEnd();
+	assert.equal(writes.at(-1), "↻ Compacting · project");
+
+	title.onCompactionEnd({ reason: "threshold", aborted: false });
+	assert.equal(writes.at(-1), "◇ Thinking · project");
+
+	setThinking(false);
+	tick(250);
+	assert.equal(writes.at(-1), "● Build · project");
+});
+
+test("blocked prompt never exposes dialog text and uses static kind labels only", (t) => {
+	const { title, writes } = fixture(t);
+	title.onPromptStart({ kind: "confirm", title: "API_KEY=secret" });
+	assert.equal(writes.at(-1), "◆ Confirm · project");
+	title.onPromptStart({ kind: "select", title: "Run cat /tmp/test?" });
+	assert.equal(writes.at(-1), "◆ Select · project");
+	title.onPromptStart({ kind: "input", title: "Enter secret token" });
+	assert.equal(writes.at(-1), "◆ Input · project");
+	title.onPromptStart({ kind: "editor", title: "Edit /etc/hosts" });
+	assert.equal(writes.at(-1), "◆ Input · project");
+	title.onPromptStart({ kind: "custom", title: "Custom private prompt" });
+	assert.equal(writes.at(-1), "◆ Waiting · project");
+	title.onPromptEnd();
+	assert.equal(writes.at(-1), "π - project");
+});
+
+test("length stopReason and provider-initiated aborted are distinguished and retried successes override them", (t) => {
+	const all = fixture(t, { config: { persistOutcome: "all", glyphs: "unicode" } });
+	// Unrecovered truncation -> ✗ Truncated.
+	all.beginRun();
+	all.title.onAssistantMessageEnd("length");
+	all.title.onAgentSettled(false);
+	assert.equal(all.writes.at(-1), "✗ Truncated · project");
+	all.title.acknowledge();
+	assert.equal(all.writes.at(-1), "π - project");
+
+	// Provider-initiated abort -> ⊘ Interrupted even when agent_settled.aborted is false.
+	all.beginRun();
+	all.title.onAssistantMessageEnd("aborted");
+	all.title.onAgentSettled(false);
+	assert.equal(all.writes.at(-1), "⊘ Interrupted · project");
+	all.title.acknowledge();
+
+	// Subsequent successful retry overrides length, aborted, and error.
+	for (const prior of ["length", "aborted", "error"] as const) {
+		all.beginRun();
+		all.title.onAssistantMessageEnd(prior);
+		all.title.onAssistantMessageEnd("stop");
+		all.title.onAgentSettled(false);
+		assert.equal(all.writes.at(-1), "✓ Done · project");
+		all.title.acknowledge();
+	}
+});
+
+test("persistOutcome controls Truncated persistence and attention glyph mode", (t) => {
+	const attention = fixture(t, { config: { persistOutcome: "attention", glyphs: "attention" } });
+	attention.beginRun();
+	attention.title.onAssistantMessageEnd("length");
+	attention.title.onAgentSettled(false);
+	assert.equal(attention.writes.at(-1), "✗ Truncated · project");
+	attention.title.acknowledge();
+	assert.equal(attention.writes.at(-1), "π - project");
+});
+
+test("persistOutcome none restores immediately on Truncated", (t) => {
+	const none = fixture(t, { config: { persistOutcome: "none" } });
+	none.beginRun();
+	none.start("a", "bash", "Build");
+	none.title.onAssistantMessageEnd("length");
+	none.title.onAgentSettled(false);
+	assert.equal(none.writes.at(-1), "π - project");
+});
+
+test("auto-compaction failures and cancellations during a run update runOutcome while retry can recover", (t) => {
+	const { title, beginRun, writes, tick } = fixture(t);
+	// Threshold compaction cancelled -> ⊘ Interrupted.
+	beginRun();
+	title.onAssistantMessageEnd("stop");
+	title.onCompactionStart();
+	tick(100);
+	assert.equal(writes.at(-1), "↻ Compacting · project");
+	title.onCompactionEnd({ reason: "threshold", aborted: true });
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "⊘ Interrupted · project");
+	title.acknowledge();
+
+	// Threshold compaction failed -> ✗ Error.
+	beginRun();
+	title.onAssistantMessageEnd("stop");
+	title.onCompactionStart();
+	tick(100);
+	title.onCompactionEnd({ reason: "threshold", aborted: false, error: true });
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✗ Error · project");
+	title.acknowledge();
+
+	// Failed compaction followed by successful retry -> ✓ Done.
+	beginRun();
+	title.onAssistantMessageEnd("stop");
+	title.onCompactionStart();
+	tick(100);
+	title.onCompactionEnd({ reason: "threshold", aborted: false, error: true });
+	title.onAssistantMessageEnd("stop");
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✓ Done · project");
+	title.acknowledge();
+
+	// Successful compaction after length without retry keeps ✗ Truncated.
+	beginRun();
+	title.onAssistantMessageEnd("length");
+	title.onCompactionStart();
+	tick(100);
+	title.onCompactionEnd({ reason: "threshold", aborted: false });
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✗ Truncated · project");
+	title.acknowledge();
+});
+
+test("idle pre-prompt auto-compaction never emits resting outcomes or lingers Compacting", (t) => {
+	const { title, beginRun, writes, tick } = fixture(t);
+	for (const reason of ["threshold", "overflow"] as const) {
+		for (const end of [
+			{ aborted: false },
+			{ aborted: false, error: true },
+			{ aborted: true },
+		]) {
+			title.onCompactionStart();
+			tick(100);
+			assert.equal(writes.at(-1), "↻ Compacting · project");
+			title.onCompactionEnd({ reason, ...end });
+			assert.equal(writes.at(-1), "π - project");
+		}
+	}
+	beginRun();
+	title.onAssistantMessageEnd("stop");
+	title.onAgentSettled(false);
+	assert.equal(writes.at(-1), "✓ Done · project");
+});
+
+function createSlateHarness(options: { settings?: Record<string, unknown>; sessionId?: string } = {}) {
+	const timings: unknown[] = [];
+	type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+	const handlers = new Map<string, Handler[]>();
+	const pi = {
+		on(event: string, handler: Handler) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+		registerToolRenderer() {},
+		registerEntryRenderer() {},
+		registerCommand() {},
+		appendEntry(type: string, data: unknown) {
+			if (type === "pi-slate-ui:thinking-duration") timings.push(data);
+		},
+		getSettings: () => options.settings ?? {},
+		getThinkingLevel: () => "off",
+	} as unknown as ExtensionAPI;
+	slateUI(pi);
+
+	const writes: string[] = [];
+	const inputListeners = new Set<(data: string) => unknown>();
+	const originalSetTitle = (text: string) => { writes.push(text); };
+	const terminal = { setTitle: originalSetTitle };
+	const tui = { terminal, mode: "fullscreen", requestRender() {}, invalidate() {} } as unknown as TUI;
+	const editorTheme = {
+		borderColor: (s: string) => s,
+		selectList: {
+			selectedPrefix: (s: string) => s,
+			selectedText: (s: string) => s,
+			description: (s: string) => s,
+			scrollInfo: (s: string) => s,
+			noMatch: (s: string) => s,
+		},
+	} as unknown as EditorTheme;
+	const keys = { getKeys: () => [], matches: () => false } as unknown as KeybindingsManager;
+	const theme = { name: "slate-dark", appearance: "dark", fg: (_c: string, s: string) => s };
+	let sessionId = options.sessionId ?? "sess-1";
+	let lastHeader: { isWelcome?: boolean } | undefined;
+	const ctx = {
+		mode: "tui",
+		cwd: "/tmp/project",
+		model: undefined,
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getSessionName: () => "EarlySession",
+			getCwd: () => "/tmp/project",
+			getBranch: () => [],
+			getEntries: () => [],
+			getEntry: () => undefined,
+			getLeafId: () => null,
+		},
+		getContextUsage: () => undefined,
+		ui: {
+			theme,
+			getTheme: () => theme,
+			setTheme: () => ({ success: true }),
+			setWorkingIndicator() {},
+			setWorkingMessage() {},
+			setHiddenThinkingLabel() {},
+			addAutocompleteProvider() {},
+			onTerminalInput(listener: (data: string) => unknown) {
+				inputListeners.add(listener);
+				return () => { inputListeners.delete(listener); };
+			},
+			setHeader(factory: (instance: TUI, th: unknown) => { isWelcome?: boolean }) {
+				lastHeader = factory(tui, theme);
+			},
+			setFooter() {},
+			setTitle: (text: string) => terminal.setTitle(text),
+			setEditorComponent(factory: (instance: TUI, edTheme: EditorTheme, kb: KeybindingsManager) => unknown) {
+				factory(tui, editorTheme, keys);
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+		for (const handler of handlers.get(event) ?? []) {
+			await handler({ type: event, ...payload }, ctx);
+		}
+	};
+
+	const sendInput = (data: string) => {
+		for (const listener of [...inputListeners]) listener(data);
+	};
+
+	return {
+		writes,
+		timings,
+		terminal,
+		originalSetTitle,
+		emit,
+		sendInput,
+		setSessionId: (next: string) => { sessionId = next; },
+		get header() { return lastHeader; },
+		get inputListenerCount() { return inputListeners.size; },
+	};
+}
+
+test("startup thinking retains each block's full duration across or entirely before UI mount", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	for (const mountDuringTurn of [true, false]) {
+		const h = createSlateHarness({ settings: { terminalTitle: mountDuringTurn } });
+		t.after(() => h.emit("session_shutdown"));
+		const message = { role: "assistant", stopReason: "stop" };
+		const update = (type: string, contentIndex: number) =>
+			h.emit("message_update", { message, assistantMessageEvent: { type, contentIndex } });
+		now = 0;
+		await h.emit("agent_start");
+		await h.emit("message_start", { message });
+		await update("thinking_start", 0);
+		now = 380;
+		await update("thinking_end", 0);
+		now = 490;
+		await update("thinking_delta", 2);
+		now = 700;
+		if (mountDuringTurn) await h.emit("session_start", { reason: "startup" });
+		now = 790;
+		await update("thinking_delta", 2);
+		now = 1000;
+		await h.emit("message_end", { message });
+		await h.emit("turn_end", { message, messageEntryId: "early" });
+		await h.emit("agent_settled", { aborted: false });
+		if (!mountDuringTurn) await h.emit("session_start", { reason: "startup" });
+		assert.deepEqual(h.timings, [{ id: "early", ms: { 0: 380, 2: 510 } }]);
+	}
+});
+
+test("early confirm dialog before session_start does not suppress welcome menu", async () => {
+	for (const settings of [{}, { terminalTitle: false }]) {
+		const h = createSlateHarness({ settings });
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Check settings?" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Check settings?" });
+		await h.emit("session_start", { reason: "startup" });
+		assert.equal(h.header?.isWelcome, true);
+
+		h.setSessionId("sess-new");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Check settings?" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Check settings?" });
+		await h.emit("session_start", { reason: "new" });
+		assert.equal(h.header?.isWelcome, true);
+		await h.emit("session_shutdown");
+	}
+});
+
+test("slateUI preserves resting error produced during reload before session_start and restores on input", async () => {
+	const h = createSlateHarness({ sessionId: "sess-reload" });
+	// Fresh reloaded instance sees an earlier extension run a turn to error before Slate's session_start(reload).
+	await h.emit("agent_start");
+	await h.emit("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await h.emit("agent_settled", { aborted: false });
+	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+
+	await h.emit("session_start", { reason: "reload" });
+	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+	assert.notEqual(h.terminal.setTitle, h.originalSetTitle);
+	assert.equal(h.inputListenerCount, 1);
+
+	// Typing acknowledges the reload-time resting error and restores Pi's native title.
+	h.sendInput("h");
+	assert.equal(h.writes.at(-1), "π - EarlySession - project");
+	assert.equal(h.terminal.setTitle, h.originalSetTitle);
+
+	// An already-started session receiving a normal reload clears prior resting state.
+	await h.emit("agent_start");
+	await h.emit("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await h.emit("agent_settled", { aborted: false });
+	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+	const countBeforeReload = h.writes.length;
+	await h.emit("session_start", { reason: "reload" });
+	assert.equal(h.terminal.setTitle, h.originalSetTitle);
+	assert.equal(h.writes.length, countBeforeReload);
+	await h.emit("session_shutdown");
+});
+
+test("slateUI preserves resting error when earlier extension settles before session_start and clears on session switch", async () => {
+	type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+	const handlers = new Map<string, Handler[]>();
+	const pi = {
+		on(event: string, handler: Handler) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+		registerToolRenderer() {},
+		registerEntryRenderer() {},
+		registerCommand() {},
+		appendEntry() {},
+		getSettings: () => ({}),
+		getThinkingLevel: () => "off",
+	} as unknown as ExtensionAPI;
+	slateUI(pi);
+
+	const writes: string[] = [];
+	const originalSetTitle = (text: string) => { writes.push(text); };
+	const terminal = { setTitle: originalSetTitle };
+	const tui = { terminal, mode: "fullscreen", requestRender() {}, invalidate() {} } as unknown as TUI;
+	const editorTheme = {
+		borderColor: (s: string) => s,
+		selectList: {
+			selectedPrefix: (s: string) => s,
+			selectedText: (s: string) => s,
+			description: (s: string) => s,
+			scrollInfo: (s: string) => s,
+			noMatch: (s: string) => s,
+		},
+	} as unknown as EditorTheme;
+	const keys = { getKeys: () => [], matches: () => false } as unknown as KeybindingsManager;
+	const theme = { name: "slate-dark", appearance: "dark", fg: (_c: string, s: string) => s };
+	let sessionId = "sess-1";
+	const ctx = {
+		mode: "tui",
+		cwd: "/tmp/project",
+		model: undefined,
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getSessionName: () => "EarlySession",
+			getCwd: () => "/tmp/project",
+			getBranch: () => [],
+			getEntries: () => [],
+			getEntry: () => undefined,
+			getLeafId: () => null,
+		},
+		getContextUsage: () => undefined,
+		ui: {
+			theme,
+			getTheme: () => theme,
+			setTheme: () => ({ success: true }),
+			setWorkingIndicator() {},
+			setWorkingMessage() {},
+			setHiddenThinkingLabel() {},
+			addAutocompleteProvider() {},
+			onTerminalInput: () => () => {},
+			setHeader() {},
+			setFooter() {},
+			setTitle: (text: string) => terminal.setTitle(text),
+			setEditorComponent(factory: (instance: TUI, edTheme: EditorTheme, kb: KeybindingsManager) => unknown) {
+				factory(tui, editorTheme, keys);
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+		for (const handler of handlers.get(event) ?? []) {
+			await handler({ type: event, ...payload }, ctx);
+		}
+	};
+
+	// Earlier extension runs a turn to settlement (error) before Slate's session_start runs.
+	await emit("agent_start");
+	await emit("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await emit("agent_settled", { aborted: false });
+	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+
+	// Slate's session_start for the same session preserves the resting error and guards post-bind writes.
+	await emit("session_start", { reason: "startup" });
+	terminal.setTitle("π - EarlySession - project");
+	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+	assert.notEqual(terminal.setTitle, originalSetTitle);
+
+	// Switching via /new (even if the mock sessionId stayed the same) clears the old resting error and releases guard.
+	const countBeforeNew = writes.length;
+	await emit("session_start", { reason: "new" });
+	assert.equal(terminal.setTitle, originalSetTitle);
+	assert.equal(writes.length, countBeforeNew);
+
+	// Switching to a brand new sessionId via session_start clears stale state; subsequent settled error is preserved if it ran before session_start.
+	sessionId = "sess-2";
+	await emit("agent_start");
+	await emit("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await emit("agent_settled", { aborted: false });
+	await emit("session_start", { reason: "resume" });
+	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+	assert.notEqual(terminal.setTitle, originalSetTitle);
+	await emit("session_start", { reason: "new" });
+	assert.equal(terminal.setTitle, originalSetTitle);
+	await emit("session_shutdown");
+});
+
+test("idle manual compaction displays Compacting and persists outcome per config", (t) => {
+	const { title, writes, tick } = fixture(t);
+	title.onCompactionStart();
+	tick(100);
+	assert.deepEqual(writes, ["↻ Compacting · project"]);
+	title.onCompactionEnd({ reason: "manual", aborted: false });
+	assert.deepEqual(writes, ["↻ Compacting · project", "✓ Done · project"]);
+	title.acknowledge();
+	assert.equal(writes.at(-1), "π - project");
+
+	title.onCompactionStart();
+	tick(100);
+	title.onCompactionEnd({ reason: "manual", aborted: false, error: true });
+	assert.equal(writes.at(-1), "✗ Error · project");
+	title.acknowledge();
+	assert.equal(writes.at(-1), "π - project");
+
+	title.onCompactionStart();
+	tick(100);
+	title.onCompactionEnd({ reason: "manual", aborted: true });
+	assert.equal(writes.at(-1), "⊘ Interrupted · project");
+	title.acknowledge();
+	assert.equal(writes.at(-1), "π - project");
+});
+
+test("persistOutcome all retains Done, Error, and Interrupted and resolves retried errors to Done", (t) => {
+	const all = fixture(t, { config: { persistOutcome: "all" } });
+	all.beginRun();
+	all.title.onAssistantMessageEnd("stop");
+	all.title.onAgentSettled(false);
+	assert.equal(all.writes.at(-1), "✓ Done · project");
+	all.title.acknowledge();
+	assert.equal(all.writes.at(-1), "π - project");
+
+	// Retried error ending with stop settles as Done, not Error.
+	all.beginRun();
+	all.title.onAssistantMessageEnd("error");
+	all.title.onAssistantMessageEnd("stop");
+	all.title.onAgentSettled(false);
+	assert.equal(all.writes.at(-1), "✓ Done · project");
+	all.title.acknowledge();
+
+	// Error persists until acknowledged.
+	all.beginRun();
+	all.title.onAssistantMessageEnd("error");
+	all.title.onAgentSettled(false);
+	assert.equal(all.writes.at(-1), "✗ Error · project");
+	all.title.acknowledge();
+	assert.equal(all.writes.at(-1), "π - project");
+});
+
+test("persistOutcome attention restores immediately on Done and persists Error and Interrupted", (t) => {
+	const attention = fixture(t, { config: { persistOutcome: "attention" } });
+	attention.beginRun();
+	attention.start("a", "bash", "Build");
+	attention.title.onAgentSettled(false);
+	assert.equal(attention.writes.at(-1), "π - project");
+	attention.beginRun();
+	attention.title.onAgentSettled(true);
+	assert.equal(attention.writes.at(-1), "⊘ Interrupted · project");
+	attention.title.acknowledge();
+	assert.equal(attention.writes.at(-1), "π - project");
+});
+
+test("persistOutcome none restores immediately on all outcomes", (t) => {
+	const none = fixture(t, { config: { persistOutcome: "none" } });
+	none.beginRun();
+	none.start("a", "bash", "Build");
+	none.title.onAssistantMessageEnd("error");
+	none.title.onAgentSettled(false);
+	assert.equal(none.writes.at(-1), "π - project");
 });
 
 test("an active tool breaks the summary hold even while the fallback keeps changing", (t) => {
-	const { title, start, end, writes, tick } = fixture(t);
+	const { title, beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "edit", "Build");
 	end("a", "edit");
 	tick(40);
 	start("long", "bash");
 	tick(40);
 	start("b", "read");
-	tick(20);
-	assert.deepEqual(writes, ["Build", "Running 2 tools"]);
+	tick(170);
+	assert.deepEqual(writes, ["● Build · project", "● Running 2 tools · project"]);
 	title.restore();
 	tick(500);
-	assert.deepEqual(writes, ["Build", "Running 2 tools", "π - project"]);
+	assert.deepEqual(writes, ["● Build · project", "● Running 2 tools · project", "π - project"]);
 });
 
 test("an explicit Working summary keeps the original deadline of an idle Working request", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "edit", "Build");
 	end("a", "edit");
 	tick(40);
 	start("b", "bash", "Working");
-	tick(59);
-	assert.deepEqual(writes, ["Build"]);
+	tick(209);
+	assert.deepEqual(writes, ["● Build · project"]);
 	tick(1);
-	assert.deepEqual(writes, ["Build", "Working"]);
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
 	tick(500);
-	assert.deepEqual(writes, ["Build", "Working"]);
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
 });
 
 test("a matching active fallback replaces a held summary immediately after the deadline", (t) => {
-	const { title, start, end, writes, tick } = fixture(t);
+	const { title, beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "edit", "Build");
 	end("a", "edit");
-	tick(200);
-	title.update({ phase: "Working", summary: undefined });
-	assert.deepEqual(writes, ["Build", "Working"]);
+	tick(500);
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
+	title.updateActivity({ phase: "Working", summary: undefined });
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
 });
 
 test("an idle Working request regains the summary hold when the matching tool finishes", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "edit", "Build");
 	start("b", "bash", "Working");
 	end("a", "edit");
 	tick(40);
 	end("b", "bash");
 	tick(459);
-	assert.deepEqual(writes, ["Build"]);
+	assert.deepEqual(writes, ["● Build · project"]);
 	tick(1);
-	assert.deepEqual(writes, ["Build", "Working"]);
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
 });
 
 test("promoting a visible phase to a same-text summary gets a fresh hold without rewriting", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "read");
 	tick(110);
 	end("a", "read");
 	start("b", "bash", "Reading");
 	end("b", "bash");
 	tick(499);
-	assert.deepEqual(writes, ["Reading"]);
+	assert.deepEqual(writes, ["● Reading · project"]);
 	tick(1);
-	assert.deepEqual(writes, ["Reading", "Working"]);
+	assert.deepEqual(writes, ["● Reading · project", "● Working · project"]);
 });
 
 test("demoting a visible summary to a same-text phase releases its hold", (t) => {
-	const { start, end, writes, tick } = fixture(t);
+	const { beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "bash", "Reading");
 	start("b", "read");
 	end("a", "bash");
 	end("b", "read");
-	tick(100);
-	assert.deepEqual(writes, ["Reading", "Working"]);
+	tick(249);
+	assert.deepEqual(writes, ["● Reading · project"]);
+	tick(1);
+	assert.deepEqual(writes, ["● Reading · project", "● Working · project"]);
 });
 
 test("parallel siblings keep the oldest active summary and skip superseded updates", (t) => {
-	const { title, start, end, writes, tick } = fixture(t);
+	const { title, beginRun, start, end, writes, tick } = fixture(t);
+	beginRun();
 	start("a", "read");
 	start("b", "bash", "Build");
 	start("c", "bash", "Test");
 	end("a", "read");
-	tick(200);
-	assert.deepEqual(writes, ["Build"]);
+	tick(250);
+	assert.deepEqual(writes, ["● Build · project"]);
 	end("b", "bash");
-	assert.deepEqual(writes, ["Build", "Test"]);
+	assert.deepEqual(writes, ["● Build · project", "● Test · project"]);
 	tick(99);
 	start("d", "edit", "Stale");
 	end("c", "bash");
 	end("d", "edit");
 	tick(120);
-	assert.deepEqual(writes, ["Build", "Test"]);
+	assert.deepEqual(writes, ["● Build · project", "● Test · project"]);
 	title.restore();
 	title.restore();
 	tick(1000);
-	assert.deepEqual(writes, ["Build", "Test", "π - project"]);
+	assert.deepEqual(writes, ["● Build · project", "● Test · project", "π - project"]);
 });
 
 for (const [id, first, remaining] of [["", "Short", "Long"], ["shared", "Long", "Short"]]) {
 	test(`parallel calls sharing ID "${id}" retain ${remaining} after ${first} finishes`, (t) => {
-		const { start, end, activity, writes, tick } = fixture(t);
+		const { beginRun, start, end, activity, writes, tick } = fixture(t);
+		beginRun();
 		start(id, "bash", "Long");
 		start(id, "bash", "Short");
 		assert.equal(activity.phase, "Running 2 tools");
@@ -204,14 +884,15 @@ for (const [id, first, remaining] of [["", "Short", "Long"], ["shared", "Long", 
 		end(id, "bash");
 		tick(600);
 		assert.equal(activity.phase, "Running shell");
-		assert.equal(writes.at(-1), remaining);
+		assert.equal(writes.at(-1), `● ${remaining} · project`);
 		end(id, "bash");
 		assert.equal(activity.phase, undefined);
 	});
 }
 
 test("the last of three duplicate IDs can finish before an identical first summary", (t) => {
-	const { start, activity } = fixture(t);
+	const { beginRun, start, activity } = fixture(t);
+	beginRun();
 	const call = { toolCallId: "shared", toolName: "bash" };
 	const inputs = [{ summary: "Check" }, { summary: "Build" }, { summary: "Check" }];
 	for (const input of inputs) {
@@ -225,7 +906,8 @@ test("the last of three duplicate IDs can finish before an identical first summa
 });
 
 test("a delayed result hook may reverse the end order of calls sharing an ID", (t) => {
-	const { start, activity } = fixture(t);
+	const { beginRun, start, activity } = fixture(t);
+	beginRun();
 	const call = { toolCallId: "shared", toolName: "bash" };
 	start(call.toolCallId, call.toolName, "Check");
 	start(call.toolCallId, call.toolName, "Build");
@@ -237,7 +919,8 @@ test("a delayed result hook may reverse the end order of calls sharing an ID", (
 });
 
 test("calls with a reused ID and a failed preflight do not erase an earlier call", (t) => {
-	const { start, end, activity } = fixture(t);
+	const { beginRun, start, end, activity } = fixture(t);
+	beginRun();
 	start("id", "bash", "Keep");
 	start("id", "bash", "Blocked");
 	end("id", "bash");
@@ -260,128 +943,157 @@ test("disabled titles skip argument inspection and count only top-level tools", 
 });
 
 test("nested summaries respect the parent and cannot outlive it", (t) => {
-	const { start, end, writes, tick, activity } = fixture(t);
+	const { beginRun, start, end, writes, tick, activity } = fixture(t);
+	beginRun();
 	start("parent", "codemode", "Build");
 	start("child", "bash", "Run checks", "parent");
 	tick(200);
-	assert.deepEqual(writes, ["Build"]);
+	assert.deepEqual(writes, ["● Build · project"]);
 	end("parent", "codemode");
 	start("late", "bash", "Stale", "child");
 	assert.equal(activity.summary, undefined);
 	tick(600);
-	assert.deepEqual(writes, ["Build", "Working"]);
+	assert.deepEqual(writes, ["● Build · project", "● Working · project"]);
 });
 
 test("a grandchild ending after its parent cannot mask the next nested summary", (t) => {
-	const { start, end, writes, tick, activity } = fixture(t);
+	const { beginRun, start, end, writes, tick, activity } = fixture(t);
+	beginRun();
 	start("root", "codemode");
 	start("child", "plugin", undefined, "root");
 	start("grandchild", "bash", "Old", "child");
 	end("child", "plugin", "root");
-	tick(200);
+	tick(250);
 	end("grandchild", "bash", "child");
 	start("next", "bash", "New", "root");
+	tick(250);
 	assert.equal(activity.phase, "Running Code Mode");
-	assert.deepEqual(writes, ["Old", "New"]);
+	assert.deepEqual(writes, ["● Old · project", "● New · project"]);
 });
 
 test("a large burst of unlabelled children keeps the first readable summary until cleanup", (t) => {
-	const { start, end, writes, tick, activity } = fixture(t);
+	const { beginRun, start, end, writes, tick, activity } = fixture(t);
+	beginRun();
 	start("root", "codemode");
 	for (let i = 0; i < 1600; i++) start(String(i), "read", undefined, "root");
 	start("a", "bash", "First", "root");
 	start("b", "bash", "Second", "root");
-	tick(200);
+	tick(250);
 	end("a", "bash", "root");
-	assert.deepEqual(writes, ["First", "Second"]);
+	tick(250);
+	assert.deepEqual(writes, ["● First · project", "● Second · project"]);
 	end("root", "codemode");
 	assert.equal(activity.summary, undefined);
 	assert.equal(activity.end({ toolCallId: "100", toolName: "read", parentToolCallId: "root", result: {} }), false);
 });
 
-test("startup title resets keep the active step and release the terminal after settlement", (t) => {
-	const { title, start, writes, terminal, original } = fixture(t);
-	title.guardTerminal(terminal);
-	title.guardTerminal(terminal);
+test("scoped guard silently suppresses redundant native writes, passes through 3rd-party titles, and releases on idle", (t) => {
+	const { title, beginRun, start, writes, terminal, original } = fixture(t);
+	title.attachTerminal(terminal);
+	// Not installed while idle.
+	assert.equal(terminal.setTitle, original);
+	beginRun();
 	start("a", "read", "Check");
+	assert.notEqual(terminal.setTitle, original);
+	assert.deepEqual(writes, ["● Check · project"]);
+	// Pi's redundant native title write is silently dropped (0 extra writes).
 	terminal.setTitle("π - project");
+	assert.deepEqual(writes, ["● Check · project"]);
+	// Third-party extension title passes through.
 	terminal.setTitle("Another extension");
+	assert.deepEqual(writes, ["● Check · project", "Another extension"]);
+	// Subsequent Pi native write restores Slate's active title after external override.
+	terminal.setTitle("π - project");
+	assert.deepEqual(writes, ["● Check · project", "Another extension", "● Check · project"]);
+	// Released on restore.
 	title.restore();
 	assert.equal(terminal.setTitle, original);
-	assert.deepEqual(writes, ["Check", "Check", "Another extension", "π - project"]);
+	assert.equal(writes.at(-1), "π - project");
 });
 
-test("custom Pi distributions guard and restore their own native title, with and without a session name", (t) => {
+test("custom Pi distributions guard, update anchor on rename, and restore their own native title", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "slate-app-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	assert.equal(readAppTitle(dir), "π");
 	writeFileSync(join(dir, "package.json"), JSON.stringify({ piConfig: { name: "custom-pi" } }));
 	const prefix = readAppTitle(dir);
 	assert.equal(prefix, "custom-pi");
-	const { title, start, terminal, writes, rename } = fixture(t, prefix);
-	title.guardTerminal(terminal);
+	const { title, beginRun, start, terminal, writes, rename } = fixture(t, { prefix });
+	title.attachTerminal(terminal);
+	beginRun();
 	start("a", "bash", "Build");
 	terminal.setTitle("custom-pi - project");
+	assert.deepEqual(writes, ["● Build · project"]);
 	rename("Named");
-	assert.deepEqual(writes, ["Build", "Build", "Build"]);
+	assert.deepEqual(writes, ["● Build · project", "● Build · Named"]);
 	title.restore();
 	assert.equal(writes.at(-1), "custom-pi - Named - project");
 });
 
-test("a rename in a gap does not invalidate the same summary on the next tool", (t) => {
-	const { title, start, end, writes, tick, rename, terminal } = fixture(t);
-	title.guardTerminal(terminal);
+test("a rename in a gap updates the embedded anchor cleanly", (t) => {
+	const { title, beginRun, start, end, writes, tick, rename, terminal } = fixture(t);
+	title.attachTerminal(terminal);
+	beginRun();
 	start("a", "read", "Check");
-	tick(200);
+	tick(250);
 	end("a", "read");
 	rename("Renamed");
-	assert.deepEqual(writes, ["Check", "Check"]);
+	assert.deepEqual(writes, ["● Check · project", "● Check · Renamed"]);
 	start("b", "read", "Check");
 	tick(600);
-	assert.deepEqual(writes, ["Check", "Check"]);
+	assert.deepEqual(writes, ["● Check · project", "● Check · Renamed"]);
 	title.restore();
 	assert.equal(writes.at(-1), "π - Renamed - project");
 });
 
-test("replacing a terminal or settling before the first write removes the guard", (t) => {
-	const { title, sync, terminal, original, writes, tick } = fixture(t);
+test("replacing a terminal, resetForSessionSwitch, or settling before the first write releases the guard", (t) => {
+	const { title, beginRun, terminal, original, writes, tick } = fixture(t);
 	const next = { setTitle: original };
-	title.guardTerminal(terminal);
-	sync();
-	title.guardTerminal(next);
+	title.attachTerminal(terminal);
+	beginRun();
+	// Before first write, guard isn't even attached yet.
+	assert.equal(terminal.setTitle, original);
+	tick(100);
+	assert.notEqual(terminal.setTitle, original);
+	title.attachTerminal(next);
 	assert.equal(terminal.setTitle, original);
 	assert.notEqual(next.setTitle, original);
-	title.restore();
-	tick(500);
+	// resetForSessionSwitch releases guard without emitting old nativeTitle().
+	const countBeforeReset = writes.length;
+	title.resetForSessionSwitch();
 	assert.equal(next.setTitle, original);
-	assert.deepEqual(writes, []);
+	assert.equal(writes.length, countBeforeReset);
+	tick(500);
+	assert.equal(writes.length, countBeforeReset);
 });
 
 test("a delayed rename during a summary hold cannot prevent restoration", (t) => {
-	const { title, start, end, writes, tick, rename } = fixture(t);
+	const { title, beginRun, start, end, writes, tick, rename } = fixture(t);
 	rename("New name", false);
+	beginRun();
 	start("a", "edit", "Build");
 	end("a", "edit");
 	tick(80);
 	title.onSessionInfoChanged();
+	assert.equal(writes.at(-1), "● Build · New name");
 	title.restore();
 	tick(600);
 	assert.equal(writes.at(-1), "π - New name - project");
 });
 
 test("brief summaries survive tool gaps, settlement cancels pending writes, and renames survive restoration", (t) => {
-	const { title, sync, start, end, writes, tick, rename } = fixture(t);
-	sync();
+	const { title, beginRun, start, end, writes, tick, rename } = fixture(t);
 	title.restore();
 	tick(1000);
 	assert.deepEqual(writes, []);
+	beginRun();
 	start("a", "bash", "Check");
 	end("a", "bash");
 	tick(499);
-	assert.deepEqual(writes, ["Check"]);
+	assert.deepEqual(writes, ["● Check · project"]);
 	tick(1);
-	assert.deepEqual(writes, ["Check", "Working"]);
+	assert.deepEqual(writes, ["● Check · project", "● Working · project"]);
 	rename("Renamed");
 	title.restore();
-	assert.deepEqual(writes.slice(-2), ["Working", "π - Renamed - project"]);
+	assert.deepEqual(writes.slice(-2), ["● Working · Renamed", "π - Renamed - project"]);
 });

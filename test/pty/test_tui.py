@@ -983,42 +983,206 @@ def verify_titles(pi, tmux):
         with terminal(pi, tmux, entries, prepare=prepare_title) as term:
             gate = term.workspace / "build.done"
             native = f"π - {SESSION_NAME} - workspace"
+            expected_build = f"● Build · {SESSION_NAME}"
+            expected_done = f"✓ Done · {SESSION_NAME}"
             term.wait(f"Build after startup with {entries[0].name} first", lambda s: (
                 (term.workspace / "startup.done").exists() and empty_composer(s, WIDE)
             ))
             actual = term.title()
-            assert actual == "Build", f"{entries[0].name} first: expected Build after startup, got {actual!r}"
+            assert actual == expected_build, f"{entries[0].name} first: expected {expected_build!r} after startup, got {actual!r}"
             gate.touch()
-            term.wait("native title after startup task", lambda s: FINISHED in s and term.title() == native)
+            term.wait("resting Done title after startup task", lambda s: FINISHED in s and term.title() == expected_done)
+            # Any real keypress acknowledges the resting outcome and restores Pi's native title.
+            term.key("a")
+            term.wait("native title after acknowledging Done", lambda _: term.title() == native)
+            term.key("BSpace")
             if entries[0] == lifecycle:
                 gate.unlink()
                 term.type("PTY rename title")
                 term.key("Enter")
-                term.wait("summary before rename", lambda _: term.title() == "Build")
+                term.wait("summary with live renamed anchor before delayed event", lambda _: term.title() == "● Build · Renamed")
                 gate.touch()
-                term.wait("latest native title after delayed rename", lambda s: (
+                term.wait("delayed rename settles with renamed anchor", lambda s: (
                     (term.workspace / "rename.delivered").exists() and s.count(FINISHED) == 2
-                    and term.title() == "π - Renamed - workspace"
+                    and term.title() == "✓ Done · Renamed"
                 ))
+                term.key("a")
+                term.wait("latest native title after acknowledging rename", lambda _: term.title() == "π - Renamed - workspace")
+                term.key("BSpace")
             else:
                 term.type("PTY parallel title")
                 term.key("Enter")
                 term.wait("parallel empty IDs", lambda _: all(
                     (term.workspace / f"{name}.started").exists() for name in ("Long", "Short")
-                ) and term.title() == "Long")
+                ) and term.title() == f"● Long · {SESSION_NAME}")
                 (term.workspace / "Short.done").touch()
                 term.wait("short tool completed", lambda _: (term.workspace / "short.finished").exists())
                 actual = term.title()
-                assert actual == "Long", f"expected Long after Short ended, got {actual!r}"
+                assert actual == f"● Long · {SESSION_NAME}", f"expected Long after Short ended, got {actual!r}"
                 (term.workspace / "Long.done").touch()
-                term.wait("native title after parallel tools", lambda s: s.count(FINISHED) == 2 and term.title() == native)
-    print("PASS startup title in both extension orders, delayed rename and parallel empty IDs", flush=True)
-    with terminal(pi, tmux, EXTENSION, prepare=prepare_title) as term:
+                term.wait("resting Done after parallel tools", lambda s: s.count(FINISHED) == 2 and term.title() == expected_done)
+                term.key("a")
+                term.wait("native title after acknowledging parallel tools", lambda _: term.title() == native)
+    print("PASS startup title in both extension orders, delayed rename, acknowledgement and parallel empty IDs", flush=True)
+
+    def prepare_thinking(term):
+        (term.workspace / "startup-thinking.flag").touch()
+
+    for entries in ((lifecycle, EXTENSION), (EXTENSION, lifecycle)):
+        with terminal(pi, tmux, entries, prepare=prepare_thinking) as term:
+            screen = term.wait(f"startup thinking with {entries[0].name} first", lambda s: (
+                (term.workspace / "startup-thinking.ready").exists() and empty_composer(s, WIDE)
+                and "Thinking…" in s and term.title() == f"◇ Thinking · {SESSION_NAME}"
+            ))
+            elapsed = re.search(r"Thinking… [\d.]+s", screen).group()
+            term.wait("startup thinking clock advances", lambda s: "Thinking…" in s and elapsed not in s)
+            (term.workspace / "title-thinking.done").touch()
+            term.wait("startup thinking settled", lambda s: (
+                "Worked for" in s and term.title() == f"✓ Done · {SESSION_NAME}"
+            ))
+            session, = (term.root / "sessions").glob("*.jsonl")
+            records = [json.loads(line) for line in session.read_text(encoding="utf-8").splitlines()]
+            timing, = (e["data"] for e in records if e.get("customType") == "pi-slate-ui:thinking-duration")
+            assistant, = (e for e in records if e.get("message", {}).get("role") == "assistant")
+            assert timing["id"] == assistant["id"] and timing["ms"]["0"] >= 200, timing
+            screen = new_then_resume(term, finished=FINISHED)
+            label, = THOUGHT_DURATION.findall(screen)
+            assert abs(float(label.split()[-1][:-1]) * 1000 - timing["ms"]["0"]) <= 51, (label, timing)
+    print("PASS startup thinking title, saved duration and resume in both extension orders", flush=True)
+    for entries in ((lifecycle, EXTENSION), (EXTENSION, lifecycle)):
+        def prepare_settled_error(term):
+            prepare_title(term)
+            (term.workspace / "startup-settled-error.flag").write_text("", encoding="utf-8")
+
+        with terminal(pi, tmux, entries, prepare=prepare_settled_error) as term:
+            native = f"π - {SESSION_NAME} - workspace"
+            expected_error = f"✗ Error · {SESSION_NAME}"
+            term.wait(f"settled error after startup with {entries[0].name} first", lambda s: (
+                (term.workspace / "startup-error.done").exists() and empty_composer(s, WIDE)
+            ))
+            actual = term.title()
+            assert actual == expected_error, f"{entries[0].name} first: expected {expected_error!r}, got {actual!r}"
+            term.type("/new")
+            term.key("Enter")
+            wait_for_welcome(term)
+            assert term.title() == "π - workspace", f"expected 'π - workspace' after /new, got {term.title()!r}"
+    print("PASS settled startup error preserved in both extension orders and cleared on /new", flush=True)
+    for title_enabled in (True, False):
+        def prepare_confirm_only(term, enabled=title_enabled):
+            prepare_title(term)
+            (term.workspace / "startup-confirm-only.flag").write_text("", encoding="utf-8")
+            if not enabled:
+                settings = term.root / "agent" / "settings.json"
+                settings.write_text(json.dumps({**json.loads(settings.read_text()), "terminalTitle": False}), encoding="utf-8")
+
+        with terminal(pi, tmux, (lifecycle, EXTENSION), prepare=prepare_confirm_only) as term:
+            wait_for_welcome(term)
+            term.type("/new")
+            term.key("Enter")
+            wait_for_welcome(term)
+    print("PASS welcome menu preserved after early confirm dialog on startup and /new", flush=True)
+    for entries in ((lifecycle, EXTENSION), (EXTENSION, lifecycle)):
+        def prepare_reload_error(term):
+            prepare_title(term)
+            (term.workspace / "skip-startup-title.flag").write_text("", encoding="utf-8")
+            (term.workspace / "reload-settled-error.flag").write_text("", encoding="utf-8")
+
+        with terminal(pi, tmux, entries, prepare=prepare_reload_error) as term:
+            native = f"π - {SESSION_NAME} - workspace"
+            expected_error = f"✗ Error · {SESSION_NAME}"
+            wait_for_welcome(term)
+            term.type("/reload")
+            term.key("Enter")
+            term.wait(f"reload settled error with {entries[0].name} first", lambda s: (
+                (term.workspace / "reload-error.done").exists()
+                and "Reloaded keybindings" in s and empty_composer(s, WIDE)
+            ))
+            assert term.title() == expected_error, f"{entries[0].name} first: expected {expected_error!r}, got {term.title()!r}"
+            term.type("hello")
+            term.wait("typing hello acknowledges reload-time Error", lambda _: term.title() == native)
+    print("PASS reload-time settled error preserved and acknowledged in both extension orders", flush=True)
+    with terminal(pi, tmux, (EXTENSION, lifecycle), prepare=prepare_title) as term:
+        verify_compaction_titles(term)
+    with terminal(pi, tmux, (lifecycle, EXTENSION), prepare=prepare_title) as term:
         verify_terminal_title(term)
+
+
+def verify_compaction_titles(term):
+    title = term.title
+    native = f"π - {SESSION_NAME} - workspace"
+
+    def submit(text):
+        term.type(text)
+        term.key("Enter")
+
+    def acknowledge():
+        term.key("a")
+        term.wait("native title after acknowledgement", lambda _: title() == native)
+        term.key("BSpace")
+
+    term.wait("startup build running", lambda s: (term.workspace / "startup.done").exists() and empty_composer(s, WIDE))
+    (term.workspace / "build.done").touch()
+    term.wait("startup Done title", lambda s: FINISHED in s and title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
+
+    settings = term.root / "agent" / "settings.json"
+    base_settings = json.loads(settings.read_text())
+    settings.write_text(json.dumps({
+        **base_settings,
+        "compaction": {"enabled": True, "keepRecentTokens": 1, "reserveTokens": 16384},
+    }), encoding="utf-8")
+    submit("/reload")
+    term.wait("reload with threshold compaction enabled", lambda s: (
+        "Reloaded keybindings" in s and empty_composer(s, WIDE)
+    ))
+
+    # Post-turn threshold compaction cancelled via Escape -> ⊘ Interrupted.
+    submit("/new")
+    wait_for_welcome(term)
+    compact_wait = term.workspace / "compact-wait.flag"
+    compact_fail = term.workspace / "compact-fail.flag"
+    compact_wait.write_text("", encoding="utf-8")
+    submit("pty-prompt-compact-test")
+    term.wait("threshold compaction running", lambda _: (
+        (term.workspace / "compact.started").exists() and title() == "↻ Compacting · workspace"
+    ))
+    term.key("Escape")
+    term.wait("cancelled threshold compaction persists Interrupted", lambda _: title() == "⊘ Interrupted · workspace")
+    term.key("a")
+    term.wait("native title after acknowledging cancelled compaction", lambda _: title() == "π - workspace")
+    term.key("BSpace")
+
+    # Post-turn threshold compaction summary failure -> ✗ Error.
+    compact_wait.unlink()
+    compact_fail.write_text("", encoding="utf-8")
+    submit("/new")
+    wait_for_welcome(term)
+    submit("pty-prompt-compact-test")
+    term.wait("failed threshold compaction persists Error", lambda _: title() == "✗ Error · workspace")
+    term.key("a")
+    term.wait("native title after acknowledging failed compaction", lambda _: title() == "π - workspace")
+    term.key("BSpace")
+
+    # Pre-prompt threshold compaction before agent_start must not report premature Done/Error or linger Compacting.
+    compact_fail.unlink()
+    (term.workspace / "delay-before-agent-start.flag").write_text("", encoding="utf-8")
+    submit("PTY title thinking")
+    term.wait("pre-prompt compaction finished before agent_start", lambda _: (
+        (term.workspace / "before-agent-start.entered").exists()
+    ))
+    assert title() == "π - workspace", f"expected native title before agent_start, got {title()!r}"
+    (term.workspace / "delay-before-agent-start.release").touch()
+    term.wait("thinking title after agent_start", lambda _: title() == "◇ Thinking · workspace")
+    (term.workspace / "title-thinking.done").touch()
+    term.wait("Done after thinking completes", lambda _: title() == "✓ Done · workspace")
+    term.key("a")
+    term.wait("native title after acknowledging thinking turn", lambda _: title() == "π - workspace")
+    print("PASS post-turn and pre-prompt threshold compaction titles", flush=True)
 
 
 def verify_terminal_title(term):
     title = term.title
+    native = f"π - {SESSION_NAME} - workspace"
 
     def submit(text):
         term.type(text)
@@ -1027,34 +1191,85 @@ def verify_terminal_title(term):
     def gate(name):
         return term.workspace / f"{name}.done"
 
-    wait_for_welcome(term)
-    native = title()
-    assert native == f"π - {SESSION_NAME} - workspace", native
+    def acknowledge():
+        term.key("a")
+        term.wait("native title after acknowledgement", lambda _: title() == native)
+        term.key("BSpace")
+
+    # Wait for startup run from title-lifecycle.mjs to finish and clear its resting title.
+    term.wait("startup build running", lambda s: (term.workspace / "startup.done").exists() and empty_composer(s, WIDE))
+    gate("build").touch()
+    term.wait("startup Done title", lambda s: FINISHED in s and title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
+
     submit("PTY exercise title")
     term.wait("parallel tools and a nested shell", lambda _: (
         (term.workspace / "nested.started").exists() and (term.workspace / "shell.started").exists()
-        and title() == "检查配置"
+        and title() == f"● 检查配置 · {SESSION_NAME}"
     ))
     gate("shell").touch()
-    term.wait("nested summary when Code Mode has none", lambda _: title() == "Check nested output")
+    term.wait("nested summary when Code Mode has none", lambda _: title() == f"● Check nested output · {SESSION_NAME}")
     gate("nested").touch()
-    term.wait("native title after completion", lambda s: FINISHED in s and title() == native)
+    term.wait("resting Done after completion", lambda s: s.count(FINISHED) == 2 and title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
     new_then_resume(term, finished=FINISHED)
     assert title() == native, title()
 
-    submit("PTY shell wave error")
-    term.wait("safe fallback for an unannotated command", lambda _: title() == "Running shell")
-    gate("model-error").touch()
-    term.wait("native title after failure", lambda s: "model-error" in s and title() == native)
-    submit("PTY shell wave ok")
-    term.wait("next command in the resumed session", lambda _: title() == "Running shell")
+    # Thinking state (◇ Thinking · <session>)
+    submit("PTY title thinking")
+    term.wait("thinking title", lambda _: title() == f"◇ Thinking · {SESSION_NAME}")
+    gate("title-thinking").touch()
+    term.wait("Done after thinking", lambda _: title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
+
+    # Blocked UI prompts show static kind labels only, never dialog text.
+    submit("/pty-title-confirm")
+    term.wait("blocked confirm title", lambda _: title() == f"◆ Confirm · {SESSION_NAME}")
     term.key("Escape")
-    term.wait("native title after cancellation", lambda s: "Interrupted after" in s and title() == native)
+    term.wait("native title after closing confirm prompt", lambda _: title() == native)
+
+    submit("/pty-title-select")
+    term.wait("blocked select title", lambda _: title() == f"◆ Select · {SESSION_NAME}")
+    assert "Run cat" not in title() and "/tmp/test" not in title(), title()
+    term.key("Escape")
+    term.wait("native title after closing select prompt", lambda _: title() == native)
+
+    # Provider error (✗ Error · <session>), never leaking raw error text.
+    submit("PTY title error")
+    term.wait("resting Error title", lambda _: title() == f"✗ Error · {SESSION_NAME}")
+    acknowledge()
+
+    # Truncated length stopReason (✗ Truncated · <session>).
+    submit("PTY title truncated")
+    term.wait("resting Truncated title", lambda _: title() == f"✗ Truncated · {SESSION_NAME}")
+    acknowledge()
+
+    # Provider-initiated aborted stopReason (⊘ Interrupted · <session>) when agent_settled.aborted is false.
+    submit("PTY title provider aborted")
+    term.wait("resting provider-aborted Interrupted title", lambda _: title() == f"⊘ Interrupted · {SESSION_NAME}")
+    acknowledge()
+
+    # Unannotated failing tool command stays safe fallback while running, then Done (assistant recovered).
+    submit("PTY shell wave error")
+    term.wait("safe fallback for an unannotated command", lambda _: title() == f"● Running shell · {SESSION_NAME}")
+    gate("model-error").touch()
+    term.wait("Done after tool failure turn", lambda s: "model-error" in s and title() == f"✓ Done · {SESSION_NAME}")
+    acknowledge()
+
+    # Escape cancellation persists ⊘ Interrupted until next real interaction.
+    submit("PTY shell wave ok")
+    term.wait("next command in the resumed session", lambda _: title() == f"● Running shell · {SESSION_NAME}")
+    term.key("Escape")
+    term.wait("resting Interrupted title after cancellation", lambda s: "Interrupted after" in s and title() == f"⊘ Interrupted · {SESSION_NAME}")
+    acknowledge()
 
     settings = term.root / "agent" / "settings.json"
-    settings.write_text(json.dumps({**json.loads(settings.read_text()), "terminalTitle": False}), encoding="utf-8")
+    base_settings = json.loads(settings.read_text())
+    settings.write_text(json.dumps({**base_settings, "terminalTitle": False}), encoding="utf-8")
     submit("/reload")
-    term.wait("reload with terminalTitle disabled", lambda s: "Reloaded keybindings" in s)
+    term.wait("reload with terminalTitle disabled", lambda s: (
+        "Reloaded keybindings" in s and empty_composer(s, WIDE)
+    ))
     # A pane snapshot alone would miss a title briefly written and then restored.
     output = term.root / "title-output"
     term.run("pipe-pane", "-O", "-t", term.target, f"tee {output} >/dev/null")
@@ -1065,7 +1280,7 @@ def verify_terminal_title(term):
     term.wait("captured final PTY output", lambda _: output.exists() and FINISHED.encode() in output.read_bytes())
     assert not re.search(rb"\x1b\][012];", output.read_bytes()), "title written while disabled"
     assert title() == native, title()
-    print("PASS terminal title summaries, parallel and nested tools, resume, failure, interruption and opt-out", flush=True)
+    print("PASS terminal title summaries, privacy, thinking, blocked, truncated, aborted, compaction, error, resume, interruption and opt-out", flush=True)
 
 
 def verify_skill_browser(term):

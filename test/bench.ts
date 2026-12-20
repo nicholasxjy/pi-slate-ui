@@ -110,7 +110,7 @@ try {
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		content: [{ type: "thinking", thinking: "Line 1 reasoning\n\nLine 2 reasoning\n\nLine 3 reasoning" }],
 	};
-	transcript.updateMessage(thinkingMsg, { type: "thinking_start", contentIndex: 0, partial: thinkingMsg });
+	transcript.timings.updateMessage(thinkingMsg, { type: "thinking_start", contentIndex: 0, partial: thinkingMsg });
 	msgComp.updateContent(thinkingMsg, true);
 	measure("Live Thinking render (100 cols)", 20_000, () => msgComp.render(100));
 	transcript.dispose();

@@ -311,6 +311,7 @@ export class SlateEditor extends CustomEditor {
 	private readonly getSkillHint?: (token: string) => string | undefined;
 	private readonly hostKeys: KeybindingsManager;
 	private thinkingSince?: number;
+	private requestThinkingFrame?: () => void;
 	private activityLabel?: string;
 	private activitySince?: number;
 	private indicator?: Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
@@ -365,8 +366,9 @@ export class SlateEditor extends CustomEditor {
 		super.setWorkingStatusIndicator(this.thinkingSince !== undefined && indicator?.kind === "working" ? undefined : indicator);
 	}
 
-	setThinkingSince(start?: number): void {
+	setThinkingSince(start?: number, requestFrame?: () => void): void {
 		this.thinkingSince = start;
+		this.requestThinkingFrame = requestFrame;
 		this.setWorkingStatusIndicator(this.indicator);
 	}
 
@@ -507,7 +509,7 @@ export class SlateEditor extends CustomEditor {
 		this.frameTopRow = 0;
 		const composerFocused = this.focused && !this.isWelcomeSelected?.();
 		const { thinkingSince, indicator } = this;
-		const showThinkingStatus = thinkingSince !== undefined && indicator?.kind === "working" && width >= 12;
+		const showThinkingStatus = thinkingSince !== undefined && (!indicator || indicator.kind === "working") && width >= 12;
 		const statusRows = showThinkingStatus && !this.framed ? 1 : 0;
 		if (this.nativeWidth > MIN_EDITOR_CONTENT_WIDTH) {
 			const effectivePadding = Math.min(padding, Math.floor((this.nativeWidth - MIN_EDITOR_CONTENT_WIDTH) / 2));
@@ -517,9 +519,7 @@ export class SlateEditor extends CustomEditor {
 			this.rows = width > 0 ? [{ text: `${composerFocused ? CURSOR_MARKER : ""}❯` }] : [];
 		}
 		if (showThinkingStatus && !this.framed) {
-			const seconds = (performance.now() - thinkingSince!) / 1000;
-			const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
-			const label = indicator!.renderInBorder(width - 4) + this.activeTheme().fg("dim", ` ${elapsed}s`);
+			const label = this.renderThinkingStatus(width - 4, this.activeTheme(), thinkingSince);
 			const status = { text: truncateToWidth(label, width) };
 			this.rows.unshift(status);
 			this.frameTopRow += 1;
@@ -546,16 +546,25 @@ export class SlateEditor extends CustomEditor {
 		return Math.max(3, height - 1 - otherRows);
 	}
 
+	private renderThinkingStatus(width: number, theme: Theme, since: number): string {
+		const now = performance.now();
+		const seconds = (now - since) / 1000;
+		const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
+		// A startup turn can begin before Pi subscribes its own working indicator.
+		if (!this.indicator) this.requestThinkingFrame?.();
+		const label = this.indicator?.renderInBorder(width)
+			?? theme.fg("accent", ACTIVITY_FRAMES[Math.floor(now / 80) % ACTIVITY_FRAMES.length]) + theme.fg("muted", " Thinking…");
+		return label + theme.fg("dim", ` ${elapsed}s`);
+	}
+
 	private renderTopHairline(
 		ruleWidth: number,
 		frameBorder: (text: string) => string,
 		theme: Theme,
 		showThinkingStatus: boolean,
 	): string {
-		if (showThinkingStatus && this.thinkingSince !== undefined && this.indicator) {
-			const seconds = (performance.now() - this.thinkingSince) / 1000;
-			const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
-			const rawLabel = this.indicator.renderInBorder(Math.max(4, ruleWidth - 10)) + theme.fg("dim", ` ${elapsed}s`);
+		if (showThinkingStatus && this.thinkingSince !== undefined) {
+			const rawLabel = this.renderThinkingStatus(Math.max(4, ruleWidth - 10), theme, this.thinkingSince);
 			const badge = ` ${rawLabel} `;
 			const badgeWidth = visibleWidth(badge);
 			if (badgeWidth + 6 <= ruleWidth) {

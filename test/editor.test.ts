@@ -657,11 +657,16 @@ test("SlateEditor renders inline live activity telemetry on top hairline and fal
 	const narrow = stripTerminalSequences(editor.render(20)[0]);
 	assert.equal(narrow, `  ${"─".repeat(16)}  `);
 
-	// Thinking status takes precedence over tool/general activity when working indicator is active.
+	// A startup turn needs its own refresh only until Pi provides the working indicator.
+	let frames = 0;
+	editor.setThinkingSince(1900, () => { frames++; });
+	assert.match(stripTerminalSequences(editor.render(80)[0]), /^  ─+ . Thinking… 0\.5s ──  $/);
+	assert.equal(frames, 1);
+	now = 2700;
 	editor.setWorkingStatusIndicator({ kind: "working", renderInBorder: () => "◇ Thinking…" } as never);
-	editor.setThinkingSince(1900);
 	const thinkingTop = stripTerminalSequences(editor.render(80)[0]);
-	assert.match(thinkingTop, /^  ─+ ◇ Thinking… 0\.5s ──  $/);
+	assert.match(thinkingTop, /^  ─+ ◇ Thinking… 0\.8s ──  $/);
+	assert.equal(frames, 1);
 
 	// Clearing activity restores plain hairline.
 	editor.setThinkingSince(undefined);

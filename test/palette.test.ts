@@ -408,7 +408,7 @@ test("/ui-theme switches between dark, light, and system without wrapping termin
 		mode: "tui",
 		cwd: "/tmp/slate-ui-test",
 		model: undefined,
-		sessionManager: { getBranch: () => [], getEntries: () => [], getEntry: () => undefined },
+		sessionManager: { getSessionId: () => "palette-test-session", getBranch: () => [], getEntries: () => [], getEntry: () => undefined },
 		getContextUsage: () => undefined,
 		ui: {
 			get theme() { return activeTheme; },
@@ -429,6 +429,7 @@ test("/ui-theme switches between dark, light, and system without wrapping termin
 			setWorkingMessage() {},
 			setHiddenThinkingLabel() {},
 			addAutocompleteProvider() {},
+			onTerminalInput: () => () => {},
 			setHeader() {},
 			setEditorComponent(factory: (instance: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => unknown) {
 				factory(tui, editorTheme, keys);

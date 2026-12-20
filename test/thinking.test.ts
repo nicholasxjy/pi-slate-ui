@@ -141,7 +141,7 @@ test("the live preview counts wrapped terminal rows and returns to three rows af
 		const width = mode === "regular" ? 10 : 14;
 		const body = () => component.render(width).map(stripTerminalSequences)
 			.map(line => line.replace(/^\s*│\s*/, "").trim()).filter(line => line && !line.includes("◇"));
-		transcript.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
+		transcript.timings.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
 		component.updateContent(msg, true);
 		assert.deepEqual(body(), ["天地玄黄", "宇宙洪荒", "日月盈昃"]);
 		thought.thinking += "辰宿列张";
@@ -312,7 +312,7 @@ test("live ThinkingBlock repaints animation phase across ticks while preserving 
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		content: [{ type: "thinking", thinking: "Step one reasoning\n\nStep two reasoning" }],
 	};
-	transcript.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
+	transcript.timings.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
 	component.updateContent(msg, true);
 	const frame1 = component.render(60);
 	const samePhase = component.render(60);

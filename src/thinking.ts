@@ -376,65 +376,17 @@ function styleAssistantMarkdown(
 	};
 }
 
-/** Pi exposes assistant components but has no assistant renderer registration. Decorate only the
- * mounted transcript instances, leaving their Markdown, tool handling and OSC prompt zones intact. */
-export class ThinkingTranscript {
-	private durations = new WeakMap<AssistantMessage, Durations>();
+// Extensions may start and finish turns before Pi mounts the transcript.
+export class ThinkingTimings {
+	private readonly durations = new WeakMap<AssistantMessage, Durations>();
 	private current: Durations = {};
 	private readonly thinkingStarts = new Map<number, number>();
 	private currentMessage?: AssistantMessage;
-	private chat?: Container;
-	private mounted = new Map<Component, () => void>();
-	private count = 0;
-	private last?: Component;
-	private selected?: ThinkingBlock;
-	private latest?: ThinkingBlock;
-	private latestPrompt?: Component;
-	private selectedPrompt?: (open: boolean) => boolean;
-	private readonly promptSource = new PromptSources();
-	private templates?: Set<string>;
-	private manager?: ExtensionContext["sessionManager"];
-	private enabled = true;
 
-	private readonly pi: ExtensionAPI;
-	private readonly tui: TUI;
-	private readonly theme: Theme;
-	private readonly displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined;
-
-	private readonly requestToolFrame?: () => void;
-	private readonly skillCommands?: Pick<ReturnType<typeof installSkillCommands>, "tokens" | "invocation">;
-	constructor(pi: ExtensionAPI, tui: TUI, theme: Theme, displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined,
-		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"]) {
-		this.skillCommands = skillCommands;
-		this.requestToolFrame = requestToolFrame;
-		this.pi = pi;
-		this.tui = tui;
-		this.theme = theme;
-		this.displayUser = displayUser;
-	}
-
-	startMessage() { this.current = {}; this.currentMessage = undefined; this.thinkingStarts.clear(); }
-
-	startUserMessage(message: UserMessage, header?: Component) {
-		this.selected = undefined;
-		this.prepare(header);
-		this.promptSource.start(message, this.chat, this.pi.getSettings().outputPad ?? 1);
-	}
-
-	private promptOptions(component: Component): PromptOptions {
-		const { messageId, timestamp } = component as { messageId?: string; timestamp?: string };
-		const entry = messageId ? this.manager?.getEntry(messageId) : undefined;
-		const message = this.promptSource.get(component, messageId) ?? (entry?.type === "message" && entry.message.role === "user" ? entry.message : undefined);
-		this.templates ??= new Set(this.pi.getCommands().filter(cmd => cmd.source === "prompt").map(cmd => `/${cmd.name}`));
-		this.latestPrompt = component;
-		return {
-			timestamp: message?.timestamp ?? timestamp,
-			...(message && this.displayUser?.(message, messageId)),
-			skills: this.skillCommands?.tokens(),
-			templates: this.templates,
-			requestRender: () => this.tui.requestRender(),
-			onSelect: expand => { this.selectedPrompt = expand; this.selected = undefined; },
-		};
+	resetMessage() {
+		this.current = {};
+		this.currentMessage = undefined;
+		this.thinkingStarts.clear();
 	}
 
 	private finishThinking(index: number) {
@@ -458,13 +410,12 @@ export class ThinkingTranscript {
 
 	get thinkingSince() { return this.thinkingStarts.values().next().value; }
 
-	save(message: AssistantMessage, id: string) {
+	save(pi: ExtensionAPI, message: AssistantMessage, id: string) {
 		const ms = this.durations.get(message);
-		if (ms && Object.keys(ms).length) this.pi.appendEntry(TIMING_ENTRY, { id, ms });
+		if (ms && Object.keys(ms).length) pi.appendEntry(TIMING_ENTRY, { id, ms });
 	}
 
 	restore(manager: ExtensionContext["sessionManager"]) {
-		this.manager = manager;
 		for (const entry of manager.getEntries()) {
 			if (entry.type !== "custom" || entry.customType !== TIMING_ENTRY) continue;
 			const data = entry.data as { id?: string; ms?: Durations } | undefined;
@@ -473,6 +424,74 @@ export class ThinkingTranscript {
 				this.durations.set(target.message, data.ms);
 			}
 		}
+	}
+
+	runs(message: AssistantMessage) {
+		const starts = message === this.currentMessage ? this.thinkingStarts : undefined;
+		return thinkingRuns(message, this.durations.get(message), starts);
+	}
+}
+
+/** Pi exposes assistant components but has no assistant renderer registration. Decorate only the
+ * mounted transcript instances, leaving their Markdown, tool handling and OSC prompt zones intact. */
+export class ThinkingTranscript {
+	readonly timings: ThinkingTimings;
+	private chat?: Container;
+	private mounted = new Map<Component, () => void>();
+	private count = 0;
+	private last?: Component;
+	private selected?: ThinkingBlock;
+	private latest?: ThinkingBlock;
+	private latestPrompt?: Component;
+	private selectedPrompt?: (open: boolean) => boolean;
+	private readonly promptSource = new PromptSources();
+	private templates?: Set<string>;
+	private manager?: ExtensionContext["sessionManager"];
+	private enabled = true;
+
+	private readonly pi: ExtensionAPI;
+	private readonly tui: TUI;
+	private readonly theme: Theme;
+	private readonly displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined;
+
+	private readonly requestToolFrame?: () => void;
+	private readonly skillCommands?: Pick<ReturnType<typeof installSkillCommands>, "tokens" | "invocation">;
+	constructor(pi: ExtensionAPI, tui: TUI, theme: Theme, displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined,
+		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"], timings = new ThinkingTimings()) {
+		this.timings = timings;
+		this.skillCommands = skillCommands;
+		this.requestToolFrame = requestToolFrame;
+		this.pi = pi;
+		this.tui = tui;
+		this.theme = theme;
+		this.displayUser = displayUser;
+	}
+
+	startUserMessage(message: UserMessage, header?: Component) {
+		this.selected = undefined;
+		this.prepare(header);
+		this.promptSource.start(message, this.chat, this.pi.getSettings().outputPad ?? 1);
+	}
+
+	private promptOptions(component: Component): PromptOptions {
+		const { messageId, timestamp } = component as { messageId?: string; timestamp?: string };
+		const entry = messageId ? this.manager?.getEntry(messageId) : undefined;
+		const message = this.promptSource.get(component, messageId) ?? (entry?.type === "message" && entry.message.role === "user" ? entry.message : undefined);
+		this.templates ??= new Set(this.pi.getCommands().filter(cmd => cmd.source === "prompt").map(cmd => `/${cmd.name}`));
+		this.latestPrompt = component;
+		return {
+			timestamp: message?.timestamp ?? timestamp,
+			...(message && this.displayUser?.(message, messageId)),
+			skills: this.skillCommands?.tokens(),
+			templates: this.templates,
+			requestRender: () => this.tui.requestRender(),
+			onSelect: expand => { this.selectedPrompt = expand; this.selected = undefined; },
+		};
+	}
+
+	restore(manager: ExtensionContext["sessionManager"]) {
+		this.manager = manager;
+		this.timings.restore(manager);
 	}
 
 	dispose() {
@@ -580,9 +599,8 @@ export class ThinkingTranscript {
 			const fullscreen = this.tui.mode === "fullscreen";
 			const slots = content.children.flatMap((child, index) => child instanceof MouseRegion || child instanceof Markdown ? [index] : []);
 			const framed = new Map<Component, ThinkingBlock>();
-			const starts = message === this.currentMessage ? this.thinkingStarts : undefined;
 			let inserted = 0;
-			for (const run of thinkingRuns(message, this.durations.get(message), starts)) {
+			for (const run of this.timings.runs(message)) {
 				if (!run.hasText && !run.active && run.ms === undefined) continue;
 				const nativeSlot = slots[run.visibleBlocks];
 				if (run.hasText && nativeSlot === undefined) continue;

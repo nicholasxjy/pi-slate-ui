@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -274,6 +274,36 @@ async function streamStickyReply(stream, message, text, signal) {
   }
 }
 
+const titleErrorPrompt = "PTY title error";
+const titleThinkingPrompt = "PTY title thinking";
+const titleTruncatedPrompt = "PTY title truncated";
+const titleProviderAbortedPrompt = "PTY title provider aborted";
+const titleCompactPrompt = "pty-prompt-compact-test";
+
+async function streamTitleThinking(stream, message, signal) {
+  const block = { type: "thinking", thinking: "" };
+  message.content.push(block);
+  stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+  try {
+    block.thinking = "Analyzing configuration";
+    stream.push({ type: "thinking_delta", contentIndex: 0, delta: block.thinking, partial: message });
+    await waitForGate("title-thinking.done", signal);
+    stream.push({ type: "thinking_end", contentIndex: 0, content: block.thinking, partial: message });
+    const answer = { type: "text", text: "PTY fixture finished" };
+    message.content.push(answer);
+    stream.push({ type: "text_start", contentIndex: 1, partial: message });
+    stream.push({ type: "text_delta", contentIndex: 1, delta: answer.text, partial: message });
+    stream.push({ type: "text_end", contentIndex: 1, content: answer.text, partial: message });
+    stream.push({ type: "done", reason: "stop", message });
+  } catch (error) {
+    message.stopReason = signal.aborted ? "aborted" : "error";
+    message.errorMessage = error.message;
+    stream.push({ type: "error", reason: message.stopReason, error: message });
+  } finally {
+    stream.end();
+  }
+}
+
 export default function (pi) {
   pi.registerCommand("pty-image", {
     description: "Send a fixture image as a user message",
@@ -379,6 +409,100 @@ export default function (pi) {
       };
       if (model.id === "pty-reasoning") {
         void streamReasoning(stream, message, last, userText, options.signal);
+        return stream;
+      }
+      const systemText = context.messages
+        .filter((m) => m.role === "system")
+        .map(textContent)
+        .join("\n");
+      const isCompactSummary = String(context.systemPrompt ?? systemText).includes("context summarization assistant")
+        || userText.includes("structured context checkpoint summary")
+        || userText.includes("earlier context from an ongoing conversation");
+      if (isCompactSummary) {
+        if (existsSync("compact-wait.flag")) {
+          writeFileSync("compact.started", "");
+          void (async () => {
+            try {
+              await waitForGate("compact.release", options.signal);
+              const summaryText = "## Summary\nCompacted fixture summary.";
+              const block = { type: "text", text: summaryText };
+              message.content.push(block);
+              stream.push({ type: "start", partial: message });
+              stream.push({ type: "text_start", contentIndex: 0, partial: message });
+              stream.push({ type: "text_delta", contentIndex: 0, delta: summaryText, partial: message });
+              stream.push({ type: "text_end", contentIndex: 0, content: summaryText, partial: message });
+              stream.push({ type: "done", reason: "stop", message });
+            } catch (error) {
+              message.stopReason = options.signal.aborted ? "aborted" : "error";
+              message.errorMessage = error.message;
+              stream.push({ type: "error", reason: message.stopReason, error: message });
+            } finally {
+              stream.end();
+            }
+          })();
+          return stream;
+        }
+        if (existsSync("compact-fail.flag")) {
+          message.stopReason = "error";
+          message.errorMessage = "compaction summary failed";
+          stream.push({ type: "start", partial: message });
+          stream.push({ type: "error", reason: "error", error: message });
+          stream.end();
+          return stream;
+        }
+        const summaryText = "## Summary\nCompacted fixture summary.";
+        const block = { type: "text", text: summaryText };
+        message.content.push(block);
+        stream.push({ type: "start", partial: message });
+        stream.push({ type: "text_start", contentIndex: 0, partial: message });
+        stream.push({ type: "text_delta", contentIndex: 0, delta: summaryText, partial: message });
+        stream.push({ type: "text_end", contentIndex: 0, content: summaryText, partial: message });
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end();
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleErrorPrompt) {
+        message.stopReason = "error";
+        message.errorMessage = "fixture provider failure secret-token";
+        stream.push({ type: "start", partial: message });
+        stream.push({ type: "error", reason: "error", error: message });
+        stream.end();
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleTruncatedPrompt) {
+        const partial = "Partial truncated response";
+        const block = { type: "text", text: partial };
+        message.stopReason = "length";
+        message.content.push(block);
+        stream.push({ type: "start", partial: message });
+        stream.push({ type: "text_start", contentIndex: 0, partial: message });
+        stream.push({ type: "text_delta", contentIndex: 0, delta: partial, partial: message });
+        stream.push({ type: "text_end", contentIndex: 0, content: partial, partial: message });
+        stream.push({ type: "done", reason: "length", message });
+        stream.end();
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleProviderAbortedPrompt) {
+        message.stopReason = "aborted";
+        message.errorMessage = "Request was aborted";
+        stream.push({ type: "start", partial: message });
+        stream.push({ type: "error", reason: "aborted", error: message });
+        stream.end();
+        return stream;
+      }
+      if (last?.role === "user" && userText === titleCompactPrompt) {
+        message.usage = {
+          input: 500,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 600,
+          cost: { ...model.cost, total: 0 },
+        };
+      }
+      if (last?.role === "user" && userText === titleThinkingPrompt) {
+        stream.push({ type: "start", partial: message });
+        void streamTitleThinking(stream, message, options.signal);
         return stream;
       }
       stream.push({ type: "start", partial: message });
