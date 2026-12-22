@@ -1,7 +1,8 @@
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { backgroundAnsi, Container, CURSOR_MARKER, renderFakeCursor, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { AutocompleteItem, AutocompleteProvider, Component, EditorTheme, SelectList, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
+import type { AutocompleteItem, AutocompleteProvider, EditorTheme, SelectList, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
+import { cachedContainerHeight } from "./child-lines.ts";
 import { fgAnsiFor, hasBg } from "./palette.ts";
 import { inlineSkillPrefix } from "./skill-commands.ts";
 import { singleLine } from "./tools.ts";
@@ -21,27 +22,19 @@ const focusedFakeCursorStart = CURSOR_MARKER + fakeCursorStart;
 const BOTTOM_BORDER = "\x1b_pi-slate:bottom\x07";
 
 type Row = { text: string; nativeRow?: number };
-type ChildLines = { width: number; children: readonly Component[]; lines: readonly string[] };
 type DraftHighlight = { start: number; end: number; fg: string };
 type VisualLine = { logicalLine: number; startCol: number; length: number };
 type NativeEditorState = {
 	readonly lastWidth: number;
 	readonly scrollOffset: number;
 	readonly autocompleteList?: Pick<SelectList, "getSelectedItem">;
+	readonly visualLayout?: { rows: readonly VisualLine[] };
 	buildVisualLineMap?(width: number): readonly VisualLine[];
 	tryTriggerAutocomplete?(): void;
 };
 
 type PopupKind = "command" | "file" | "arg";
 type PopupState = { items: readonly AutocompleteItem[]; kind: PopupKind; query: string };
-
-function cachedContainerHeight(component: Component, width: number): number | undefined {
-	if (!(component instanceof Container)) return undefined;
-	const cached = (component as unknown as { childLines?: ChildLines }).childLines;
-	if (cached?.width !== width || cached.children.length !== component.children.length) return undefined;
-	if (component.children.some((child, index) => child !== cached.children[index])) return undefined;
-	return cached.lines.length;
-}
 
 function sgrResetsForegroundSpan(line: string, start: number, end: number): boolean {
 	if (start === end) return true;
@@ -672,7 +665,9 @@ export class SlateEditor extends CustomEditor {
 		const ghost = shellDraft ? "" : this.commandGhost(popup?.kind === "command" ? commands?.selectedItem : undefined, composerFocused);
 		const highlights = this.draftHighlights(theme, shellDraft, isNoContextBash);
 		const layout = this as unknown as NativeEditorState;
-		const visualLines = highlights.size ? layout.buildVisualLineMap?.(layout.lastWidth) : undefined;
+		const visualLines = highlights.size
+			? layout.visualLayout?.rows ?? layout.buildVisualLineMap?.(layout.lastWidth)
+			: undefined;
 		const padding = super.getPaddingX();
 		const textFg = theme.getFgAnsi("text");
 		const showPlaceholder = this.framed && !composerFocused && !this.getText();

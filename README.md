@@ -114,4 +114,4 @@ npm test
 npm run test:design
 ```
 
-The design and full interaction suites (`npm run test:pty` for the latter) use Python 3, `tmux`, Git, and Pi 1.8.0. Use `PI_BIN` to select the Pi executable and `SLATE_EXTENSION` to override the extension entry point. Run `npm run bench` for rendering benchmarks. [Design and architecture (Chinese)](./DESIGN.md)
+The design and full interaction suites (`npm run test:pty` for the latter) use Python 3, `tmux`, Git, and Pi 1.8.0 or 1.11.0. Use `PI_BIN` to select the Pi executable and `SLATE_EXTENSION` to override the extension entry point. Run `npm run bench` for rendering benchmarks. [Design and architecture (Chinese)](./DESIGN.md)

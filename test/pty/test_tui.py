@@ -2305,8 +2305,8 @@ def main():
     pi = executable(os.environ.get("PI_BIN", "pi"))
     tmux = executable("tmux")
     version = subprocess.check_output([pi, "--version"], text=True, timeout=10).strip()
-    if version != "1.8.0":
-        raise SystemExit(f"These tests require Pi 1.8.0, found {version}")
+    if version not in ("1.8.0", "1.11.0"):
+        raise SystemExit(f"These tests require Pi 1.8.0 or 1.11.0, found {version}")
     if not EXTENSION.is_file():
         raise SystemExit(f"Extension entrypoint is missing: {EXTENSION}")
     if args.render_hooks or args.probe_hooks:

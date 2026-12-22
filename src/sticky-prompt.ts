@@ -1,3 +1,4 @@
+import { childLinesOrHeight, getChildLines, type ChildLinesLayout } from "./child-lines.ts";
 import { getPromptLines } from "./user-prompt.ts";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -43,13 +44,6 @@ export interface StickyPromptController {
 	dispose(): void;
 }
 
-interface ChildLinesLayout {
-	width: number;
-	children: readonly Component[];
-	parts: readonly (readonly string[])[];
-	lines: readonly string[];
-}
-
 interface LayoutBox {
 	component: Component;
 	rect: { x: number; y: number; width: number; height: number };
@@ -91,17 +85,13 @@ export interface FormatCacheEntry {
 
 export type FormatCache = WeakMap<readonly string[], FormatCacheEntry>;
 
-function getChildLines(container: Container): ChildLinesLayout | undefined {
-	return (container as unknown as { childLines?: ChildLinesLayout }).childLines;
-}
-
 export function collectUserPrompts(
 	documentRoot: Component,
 	width: number,
 ): { prompts: PromptSpan[]; cacheRefs: ChildLinesLayout[] } | undefined {
 	if (!(documentRoot instanceof Container)) return undefined;
-	const rootLayout = getChildLines(documentRoot);
-	if (!rootLayout || rootLayout.width !== width) return undefined;
+	const rootLayout = getChildLines(documentRoot, width);
+	if (!rootLayout) return undefined;
 
 	const prompts: PromptSpan[] = [];
 	const cacheRefs: ChildLinesLayout[] = [rootLayout];
@@ -116,33 +106,25 @@ export function collectUserPrompts(
 			prompts.push({ component, startRow, endRow: startRow + (end < 0 ? part.length : end + 1), lines });
 		}
 	}
-	let row = 0;
-
-	for (let i = 0; i < rootLayout.children.length; i++) {
-		const child = rootLayout.children[i];
-		const part = rootLayout.parts[i];
-		if (!part) continue;
-
-		collect(child, part, row);
-		if (child instanceof Container && !(child instanceof UserMessageComponent) && !getPromptLines(child)) {
-			const nestedLayout = getChildLines(child);
-			if (nestedLayout && nestedLayout.width === width) {
-				cacheRefs.push(nestedLayout);
-				let nestedRow = row;
-				for (let j = 0; j < nestedLayout.children.length; j++) {
-					const nestedChild = nestedLayout.children[j];
-					const nestedPart = nestedLayout.parts[j];
-					if (!nestedPart) continue;
-					collect(nestedChild, nestedPart, nestedRow);
-					nestedRow += nestedPart.length;
+	function scan(layout: ChildLinesLayout, row: number, descend: boolean): boolean {
+		for (let i = 0; i < layout.children.length; i++) {
+			const child = layout.children[i];
+			const part = childLinesOrHeight(layout, i);
+			if (part === undefined) return false;
+			if (typeof part !== "number") collect(child, part, row);
+			if (descend && child instanceof Container && !(child instanceof UserMessageComponent) && !getPromptLines(child)) {
+				const nested = getChildLines(child, width);
+				if (nested) {
+					cacheRefs.push(nested);
+					if (!scan(nested, row, false)) return false;
 				}
 			}
+			row += typeof part === "number" ? part : part.length;
 		}
-
-		row += part.length;
+		return true;
 	}
 
-	return { prompts, cacheRefs };
+	return scan(rootLayout, 0, true) ? { prompts, cacheRefs } : undefined;
 }
 
 function clampWidth(line: string, width: number): string {
@@ -341,13 +323,13 @@ function findScrollViewBox(box: LayoutBox, scrollView: ScrollView): LayoutBox | 
 
 function cacheRefsMatch(refs: readonly ChildLinesLayout[], documentRoot: Component, width: number): boolean {
 	if (!(documentRoot instanceof Container)) return false;
-	const rootLayout = getChildLines(documentRoot);
-	if (!rootLayout || rootLayout !== refs[0] || rootLayout.width !== width) return false;
+	const rootLayout = getChildLines(documentRoot, width);
+	if (!rootLayout || rootLayout !== refs[0]) return false;
 	let idx = 1;
 	for (const child of rootLayout.children) {
 		if (child instanceof Container && !(child instanceof UserMessageComponent) && !getPromptLines(child)) {
-			const nested = getChildLines(child);
-			if (nested && nested.width === width) {
+			const nested = getChildLines(child, width);
+			if (nested) {
 				if (refs[idx] !== nested) return false;
 				idx++;
 			}
