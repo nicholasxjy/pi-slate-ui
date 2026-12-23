@@ -212,8 +212,12 @@ def verify_live_pty_invariants(pi_bin: str):
         cp.send(b"PTY exercise \xe7\x95\x8c\xe4\xb8\xad\xe8\xaa\x9e\r")
         cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and "Worked for" in t.text())
         r_read = cp.term.find_row("│ ✓ Read sample.txt")
-        r_code = cp.term.find_row("│ ✓ Code Mode")
-        assert r_code - r_read == 4, f"Expected 5 consecutive compact tools on adjacent rows, got {r_read}..{r_code}:\n{cp.term.text()}"
+        r_cmds, c_cmds, cmd_cells = cp.term.find_span("│ ✓ Ran 4 commands")
+        assert c_cmds == 2, f"Compact group rail expected at col 2, got {c_cmds}"
+        assert r_cmds == r_read + 1, f"Expected grouped exec row immediately below Read in compact mode ({r_read} -> {r_cmds}):\n{cp.term.text()}"
+        assert_cells(cmd_cells[0:1], fg=dark["borderMuted"], label="compact group rail │")
+        assert_cells(cmd_cells[2:3], fg=dark["dim"], label="compact group check ✓")
+        assert_cells(cmd_cells[4:18], fg=dark["muted"], label="compact group label")
         r_worked = cp.term.find_row("· Worked for")
         r_finished = cp.term.find_row("PTY fixture finished")
         assert r_worked == r_finished + 1, f"Expected Worked for docked below answer in compact mode ({r_finished} -> {r_worked})"
@@ -239,19 +243,25 @@ def verify_live_pty_invariants(pi_bin: str):
             for idx, l in enumerate(cp.term.lines()):
                 assert display_width(l) <= cols, f"compact {cols}x{rows} row {idx} overflow: {l!r}"
 
-        # Live /ui-compact off -> expands spacing immediately without /reload, then /ui-compact on tightens again
+        # Live /ui-compact off -> expands grouping & spacing immediately without /reload, then /ui-compact on re-folds
         def span_if_visible(term, top_needle, bot_needle):
             lines = term.lines()
             top = next((i for i, l in enumerate(lines) if top_needle in l), None)
             bot = next((i for i, l in enumerate(lines) if bot_needle in l), None)
             return None if top is None or bot is None else bot - top
 
-        cp.resize(100, 40)
+        cp.resize(100, 55)
         time.sleep(0.15)
         cp.send(b"/ui-compact off\r")
-        cp.wait("compact off live", lambda t: span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 5)
+        cp.wait(
+            "compact off live",
+            lambda t: "│ ✓ Code Mode" in t.text() and span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 5,
+        )
         cp.send(b"/ui-compact on\r")
-        cp.wait("compact on live", lambda t: span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 3)
+        cp.wait(
+            "compact on live",
+            lambda t: "│ ✓ Ran 4 commands" in t.text() and span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 3,
+        )
 
     with PiPtySession(pi_bin, cols=80, rows=24, mode="regular", settings={"compact": True}) as reg_cp:
         reg_cp.wait("compact regular start", lambda t: "Pi " in t.text() and "PTY Model" in t.text())

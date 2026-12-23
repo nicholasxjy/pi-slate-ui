@@ -73,7 +73,12 @@
 
 当用户在 `settings.json` 中启用 `"compact": true`（或 `{ "enabled": true, "streamingPreview": true }`）或通过 `/ui-compact` 实时切换时，展示层在不削弱 Tier 1 错误信号与渐进披露的前提下收紧输出流密度：
 
-- **紧排连续轨（Completed Tools）**：消除连续已完成工具之间冗余的宿主 `Spacer` 空行（`fullscreen` 与 `regular` 一致），保留每条工具 1 行轨迹并同步修正鼠标 `handleMouse` 的 `y + 1` 命中偏移，点击第 0 行仍可正常展开；失败工具前后保留 1 行呼吸空间以维持视觉告警分离。
+- **紧排连续轨与语义阶段分组（Semantic-Phase Grouping）**：
+  - 全屏（`fullscreen`）模式下，连续已完成且符合条件的同阶段工具（`>= 2` 项）会自动折叠为单行 Tier 3 摘要轨（`borderMuted` `│` 轨、`muted` 动作标签、`dim` 代表文件/摘要与耗时）：只读探索（`read`/`grep`/`search`/`find`/`glob`/`ls`，按原始完整路径排除 `SKILL.md`）按实际类型显示 `Read N files`、`Listed N directories`（缺省路径视为 `.`）、`Searched N times`，混合探索显示 `Explored N steps`（有实际 `read` 文件时优先展示去重后的文件名）；文件变更（`edit`/`write`）显示 `Edited N files · ... +A -R` / `Wrote ...` 并使用 `success` 勾选；执行命令（`bash`/`powershell`/`bg_run`/`codemode`）显示 `Ran N commands · ... · Xs`。去重基于原始完整路径，控制字符与 ANSI 序列仅在最终展示时清洗。
+  - 夹在工具之间或紧邻组头且未选中的折叠 `◇ Thought`（含仅有耗时的空 `Thought`）会一并收入相邻多工具组；组外已独立展开或选中的 `Thought` 不会被相邻组吸收；独立落在非失败工具/组后的折叠 `◇ Thought` 去除冗余前导空行。
+  - **两层渐进披露**：点击折叠组行展开为「可再点收起的 `▾` 组头行 + 各成员 1 行」，组内任意成员（含首项工具、前导/桥接 `Thought`）均可独立展开并保留 `▾` 组头，点击 `▾` 组头连同组内展开项一并收起；并行工具乱序完成并入时保留已展开的组和成员详情；`Ctrl+O` 全局展开时打破所有分组（含手动展开组），收起时恢复分组。点击历史组不会改写 `Ctrl+E` 默认指向的最新 `Thought`。
+  - **强制打断与边界**：失败工具、运行中工具（增量落定后并入上方同组）、带结果告警/媒体的工具（`truncation.truncated`、`fullOutputPath`、`fullOutputError`、`imageUnsupportedByModel`、含图片内容块即使隐藏图片显示、`codemode` 含失败子调用）、`Agent`/MCP 等非阶段工具及原生插件交互 UI 工具永远打断分组并保持独立呈现。常规滚动（`regular`）模式仅保留紧排 1 行/工具，不做回改式跨行分组以免触发主屏滚动历史重绘（`ESC[3J`）。
+  - 窄视口按确定性顺序缩退（裁剪代表文件清单 → 隐藏总耗时 → `truncateToWidth`），确保 `visibleWidth <= cols` 无溢出。
 - **流式预览** 默认启用 `streamingPreview`。Slate 自绘的运行中工具和思考块在未展开时显示标题，最多再显示 1 行最新非空内容、Agent 状态或 Code Mode 子调用。长行按终端列宽截断。关闭预览时仅显示标题。保存路径和截断提示在完成或展开时显示，插件原生组件保留自己的布局。
 - **失败工具** 保留普通模式的错误预览，包括粗轨 `┃`、命令、错误正文预览和退出状态。仅去掉工具面板内的空白分隔行。用户通过 `!` 运行的命令失败时也保留普通模式的预览行数。按 `Ctrl+O` 可展开 Pi 收到的完整输出。
 - **思考、收尾与用户提示**：折叠后的 `◇ Thought · Xs` 紧贴后续工具或正文；`· Worked for Xs` 去掉前导空行紧贴回答末行；用户长提示在超过 2 行时折叠（展开方式不变）。

@@ -80,6 +80,19 @@ const shellWaveFixtures = [0, 7].map((exitCode) => {
     arguments: { command: `sh pty-shell-wave.sh ${id} ${exitCode}`, timeout: 15 },
   }]];
 });
+const compactGroupPrompt = "PTY compact grouping";
+const compactGroupCalls = [
+  { type: "toolCall", id: "pty-cg-ls", name: "ls", arguments: { path: "." } },
+  { type: "toolCall", id: "pty-cg-read-1", name: "read", arguments: { path: "sample.txt" } },
+  { type: "toolCall", id: "pty-cg-grep", name: "grep", arguments: { pattern: "pty", path: "." } },
+  { type: "toolCall", id: "pty-cg-read-2", name: "read", arguments: { path: "nested.txt" } },
+  { type: "toolCall", id: "pty-cg-edit-1", name: "edit", arguments: { path: "sample.txt", oldText: "pty-read-output", newText: "pty-read-edited" } },
+  { type: "toolCall", id: "pty-cg-edit-2", name: "edit", arguments: { path: "nested.txt", oldText: "pty-nested-output", newText: "pty-nested-edited\nextra" } },
+  { type: "toolCall", id: "pty-cg-err", name: "bash", arguments: { command: "# Summary: Verify fail\necho cg-oops >&2; exit 2" } },
+  { type: "toolCall", id: "pty-cg-read-3", name: "read", arguments: { path: "sample.txt" } },
+  { type: "toolCall", id: "pty-cg-read-4", name: "read", arguments: { path: "nested.txt" } },
+];
+
 const errorTurnCalls = [
   {
     type: "toolCall",
@@ -516,6 +529,7 @@ export default function (pi) {
         ["PTY exercise title", titleCalls],
         [transcriptPrompt, transcriptCalls],
         [errorTurnPrompt, errorTurnCalls],
+        [compactGroupPrompt, compactGroupCalls],
         ...shellWaveFixtures,
         [dialPrompt, dialSuccessCalls],
         [dialFailurePrompt, dialFailureCalls],
@@ -525,7 +539,7 @@ export default function (pi) {
         input === userText || toolCalls.some(({ id }) => id === last?.toolCallId)
       )) ?? [prompt, calls];
       const index = activeCalls.findLastIndex((call) => call.id === last?.toolCallId);
-      const expectedError = ["pty-dial-failure", "pty-err-bash", "pty-wave-model-error"].includes(activeCalls[index]?.id);
+      const expectedError = ["pty-dial-failure", "pty-err-bash", "pty-cg-err", "pty-wave-model-error"].includes(activeCalls[index]?.id);
       const validResult = last?.role === "toolResult" && index !== -1 && Boolean(last.isError) === expectedError;
       const call = inlineSkill ? skillRead : last?.role === "user" && userText === fixturePrompt
         ? activeCalls[0]
@@ -552,9 +566,11 @@ export default function (pi) {
             ? skillReply
             : finished && activeCalls === errorTurnCalls
               ? errorTurnMarkdown
-              : finished
-                ? "PTY fixture finished"
-                : `Unexpected fixture input: ${userText}`;
+              : finished && activeCalls === compactGroupCalls
+                ? "PTY compact grouping finished"
+                : finished
+                  ? "PTY fixture finished"
+                  : `Unexpected fixture input: ${userText}`;
       const message = {
         role: "assistant",
         content: [],
@@ -694,6 +710,13 @@ export default function (pi) {
         return stream;
       }
       if (call) {
+        if (activeCalls === compactGroupCalls && call.id === "pty-cg-ls") {
+          const thinking = { type: "thinking", thinking: "cg-thought-marker inspecting fixture files" };
+          message.content.push(thinking);
+          stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+          stream.push({ type: "thinking_delta", contentIndex: 0, delta: thinking.thinking, partial: message });
+          stream.push({ type: "thinking_end", contentIndex: 0, content: thinking.thinking, partial: message });
+        }
         for (const toolCall of activeCalls === titleCalls || activeCalls === parallelCalls ? activeCalls : [call]) {
           const contentIndex = message.content.length;
           message.content.push({ ...toolCall, arguments: {} });

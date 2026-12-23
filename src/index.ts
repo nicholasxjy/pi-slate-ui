@@ -260,7 +260,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 				const attachments = Array.isArray(message.content) && message.content.some(part => part.type === "image")
 					? projectPromptAttachments(message.content, displayText) : undefined;
 				return { displayText, attachments, invocation: displayText?.match(/^\/\S+/u)?.[0] };
-			}, requestToolFrame, skillCommands, timings, getCompactConfig, hide => applyRuntimeHideThinking(hide));
+			}, requestToolFrame, skillCommands, timings, getCompactConfig, hide => applyRuntimeHideThinking(hide), () => Boolean(ctx.ui.getToolsExpanded?.()));
 			transcript.restore(ctx.sessionManager);
 			const sessionHeader = new SessionHeader(instance, theme, {
 				dispose: () => {
@@ -271,6 +271,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 					stickyPrompt?.sync();
 					transcript?.prepare(header);
 				},
+				onToolsExpandedChange: expanded => transcript?.onGlobalToolsExpandedChange(expanded),
 				location: () => location,
 				keys: () => editorKeys,
 				model,

@@ -67,6 +67,7 @@ function formatLocation({ directory, branch, diff }: StatusLocation, width: numb
 interface HeaderData {
 	beforeRender?(): void;
 	onInvalidate?(): void;
+	onToolsExpandedChange?(expanded: boolean): void;
 	dispose?(): void;
 	location(): StatusLocation;
 	model(): string;
@@ -282,6 +283,10 @@ export class SessionHeader implements Component {
 				this.rows.push(pad + "  " + this.theme.fg("muted", truncateToWidth(`· ${note}`, Math.max(1, colWidth - 2), "…")));
 			}
 		}
+	}
+
+	setExpanded(expanded: boolean) {
+		this.data.onToolsExpandedChange?.(expanded);
 	}
 
 	render(width: number): string[] {

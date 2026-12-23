@@ -80,7 +80,7 @@ You can also customize individual settings. Each field is optional and the examp
 
 ### Compact mode
 
-Compact mode removes blank lines between consecutive successful tools, places `Worked for` directly below the reply, and shortens long fullscreen prompt previews to two lines. Failed commands keep the standard error preview and exit status. Press `Ctrl+O` to see the full output available to Pi.
+Compact mode removes blank lines between consecutive successful tools, groups adjacent same-phase settled steps in fullscreen mode (`Read N files`, `Listed N directories`, `Searched N times`, `Explored N steps`, `Edited`/`Wrote`, and `Ran N commands`), folds adjacent collapsed thinking blocks into the group, places `Worked for` directly below the reply, and shortens long fullscreen prompt previews to two lines. Click a grouped row to expand it into individual steps, click any step (including the first tool or a folded thought) to inspect it while keeping the `▾` group header, or press `Ctrl+O` to break all groups globally and collapse them back on toggle. Independently expanded thoughts stay outside adjacent groups, and out-of-order parallel completions preserve already-open groups. Failed tools, streaming steps, result warnings and media (`truncation`, `fullOutputPath`, `fullOutputError`, failed Code Mode subcalls, images even when hidden), non-phase tools, `SKILL.md` reads, and native plugin UI always break groups and stay visible. Regular scrolling mode keeps tight one-line rows without retroactive grouping.
 
 To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
 

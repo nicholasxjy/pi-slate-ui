@@ -1957,7 +1957,7 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 	return subject ? { text: `${label} · ${subject}`, verb: label } : { text: `Call ${label}`, verb: "Call" };
 }
 
-function countDiffChanges(diff: string): { added: number; removed: number } {
+export function countDiffChanges(diff: string): { added: number; removed: number } {
 	let added = 0;
 	let removed = 0;
 	for (const line of diff.split(/\r?\n/)) {

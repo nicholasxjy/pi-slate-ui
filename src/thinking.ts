@@ -2,8 +2,9 @@ import type { AssistantMessage, AssistantMessageEvent, UserMessage } from "@eare
 import { AssistantMessageComponent, BashExecutionComponent, keyText, SkillInvocationMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, type DefaultTextStyle, type MarkdownTheme, MouseRegion, Spacer, Text, matchesKey, sliceByColumn, stripTerminalSequences, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import type { Component, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { activityPalette, activityPhase, activityRailTokens, toolActivityColor, ToolRailAnimation } from "./activity-rail.ts";
+import { CompactGroupTracker, EMPTY_LINES } from "./compact-groups.ts";
 import { DEFAULT_COMPACT_CONFIG, type CompactConfig } from "./compact.ts";
 import { hasBg } from "./palette.ts";
 import { PromptSources } from "./prompt-source.ts";
@@ -104,10 +105,12 @@ class ThinkingBlock implements Component {
 	private readonly isSelected: () => boolean;
 	private readonly compact: () => CompactConfig;
 	private readonly canDeferMarkdown: (body?: Component) => boolean;
+	private readonly onDirty?: () => void;
 
 	constructor(
 		theme: Theme, tui: TUI, hidden: boolean, isSelected: () => boolean,
 		compact: () => CompactConfig, canDeferMarkdown: (body?: Component) => boolean,
+		onDirty?: () => void,
 	) {
 		this.theme = theme;
 		this.tui = tui;
@@ -115,9 +118,12 @@ class ThinkingBlock implements Component {
 		this.isSelected = isSelected;
 		this.compact = compact;
 		this.canDeferMarkdown = canDeferMarkdown;
+		this.onDirty = onDirty;
 	}
 
 	get isExpanded() { return this.expanded; }
+	get isActive() { return this.active; }
+	get hasBody() { return this.body !== undefined; }
 
 	update(body: Component | undefined, pad: number, active: boolean, ms: number | undefined) {
 		if (this.body === body && this.pad === pad && this.active === active && this.ms === ms) return;
@@ -143,6 +149,7 @@ class ThinkingBlock implements Component {
 		this.expanded = expanded;
 		this.layoutCache = undefined;
 		this.animCache = undefined;
+		this.onDirty?.();
 		this.tui.requestRender();
 	}
 
@@ -489,10 +496,16 @@ export class ThinkingTranscript {
 	private readonly skillCommands?: Pick<ReturnType<typeof installSkillCommands>, "tokens" | "invocation">;
 	private readonly compact: () => CompactConfig;
 	private readonly onHideThinkingChange?: (hidden: boolean) => void;
+	private readonly getToolsExpanded: () => boolean;
+	private lastGlobalToolsExpanded = false;
+	private readonly groupTracker: CompactGroupTracker;
+	private chatBound?: Container;
+	private chatCleanup?: () => void;
 	constructor(pi: ExtensionAPI, tui: TUI, theme: Theme, displayUser?: (message: UserMessage, id?: string) => PromptOptions | undefined,
 		requestToolFrame?: () => void, skillCommands?: ThinkingTranscript["skillCommands"], timings = new ThinkingTimings(),
 		compact: () => CompactConfig = () => DEFAULT_COMPACT_CONFIG,
-		onHideThinkingChange?: (hidden: boolean) => void) {
+		onHideThinkingChange?: (hidden: boolean) => void,
+		getToolsExpanded: () => boolean = () => false) {
 		this.timings = timings;
 		this.skillCommands = skillCommands;
 		this.requestToolFrame = requestToolFrame;
@@ -502,10 +515,59 @@ export class ThinkingTranscript {
 		this.displayUser = displayUser;
 		this.compact = compact;
 		this.onHideThinkingChange = onHideThinkingChange;
+		this.getToolsExpanded = getToolsExpanded;
+		this.lastGlobalToolsExpanded = getToolsExpanded();
+		this.groupTracker = new CompactGroupTracker(theme, () => this.tui.requestRender(), {
+			isEmptyAssistant: (comp) => this.isEmptyAssistantComponent(comp),
+			isThoughtOnlyCandidate: (comp) => this.isThoughtOnlyCandidate(comp),
+			isThoughtOnlyCollapsed: (comp) => this.isThoughtOnlyCollapsed(comp),
+			collapseThought: (comp) => this.collapseThought(comp),
+			isFailedTool,
+		});
+	}
+
+	onGlobalToolsExpandedChange(expanded: boolean): void {
+		this.lastGlobalToolsExpanded = expanded;
+		if (!expanded) this.groupTracker.clearExpandedGroups();
+		this.groupTracker.invalidate();
+		this.tui.requestRender();
+	}
+
+	private bindChat(chat: Container) {
+		if (this.chatBound === chat) return;
+		this.chatCleanup?.();
+		this.chatBound = chat;
+		const originalRender = chat.render;
+		const originalHandleMouse = chat.handleMouse;
+		const renderChat: Container["render"] = (width) => {
+			if (!this.isCompactGroupingActive()) {
+				return originalRender.call(chat, width);
+			}
+			this.groupTracker.beginFrame(chat);
+			try {
+				return originalRender.call(chat, width);
+			} finally {
+				this.groupTracker.endFrame();
+			}
+		};
+		const handleMouseChat: Container["handleMouse"] = (event) => {
+			if (this.isCompactGroupingActive()) {
+				this.groupTracker.sync(chat);
+			}
+			return originalHandleMouse.call(chat, event);
+		};
+		chat.render = renderChat;
+		chat.handleMouse = handleMouseChat;
+		this.chatCleanup = () => {
+			if (chat.render === renderChat) chat.render = originalRender;
+			if (chat.handleMouse === handleMouseChat) chat.handleMouse = originalHandleMouse;
+			if (this.chatBound === chat) this.chatBound = undefined;
+		};
 	}
 
 	startUserMessage(message: UserMessage, header?: Component) {
 		this.selected = undefined;
+		this.groupTracker.markDirty();
 		this.prepare(header);
 		this.promptSource.start(message, this.chat, this.pi.getSettings().outputPad ?? 1);
 	}
@@ -534,6 +596,9 @@ export class ThinkingTranscript {
 
 	dispose() {
 		this.enabled = false;
+		this.chatCleanup?.();
+		this.chatCleanup = undefined;
+		this.groupTracker.dispose();
 		for (const restore of this.mounted.values()) restore();
 		this.mounted.clear();
 		this.promptSource.dispose(this.chat);
@@ -541,24 +606,86 @@ export class ThinkingTranscript {
 	}
 
 	invalidateAll() {
+		this.groupTracker.invalidate();
 		if (!this.chat) return;
 		for (const child of this.chat.children) child.invalidate();
 		this.chat.invalidate();
 	}
 
-	private isThoughtOnlyCollapsed(component: Component): boolean {
+	private isCompactGroupingActive(): boolean {
+		const globalExpanded = this.getToolsExpanded();
+		if (globalExpanded !== this.lastGlobalToolsExpanded) {
+			if (!globalExpanded) this.groupTracker.clearExpandedGroups();
+			this.groupTracker.invalidate();
+			this.lastGlobalToolsExpanded = globalExpanded;
+		}
+		return this.enabled && this.compact().enabled && !globalExpanded && this.tui.mode === "fullscreen" && this.chat !== undefined;
+	}
+
+	private isEmptyAssistantComponent(component: Component): boolean {
+		if (!(component instanceof AssistantMessageComponent)) return false;
+		const blocks = this.assistantThinking.get(component);
+		if (blocks && blocks.length > 0) return false;
+		const content = component.children[0];
+		if (content instanceof Container && content.children.length > 0) return false;
+		const message = (component as unknown as { lastMessage?: AssistantMessage }).lastMessage;
+		if (!message) return true;
+		for (const run of this.timings.runs(message)) {
+			if (run.hasText || run.active || run.ms !== undefined) return false;
+		}
+		return isEmptyAssistant(component);
+	}
+
+	private isThoughtOnlyCandidate(component: Component): boolean {
 		if (!(component instanceof AssistantMessageComponent)) return false;
 		const message = (component as unknown as { lastMessage?: AssistantMessage }).lastMessage;
 		if (!message) return false;
-		let hasThinking = false;
+		if (message.stopReason === "length" || message.stopReason === "error" || message.stopReason === "aborted") return false;
 		for (const part of message.content) {
 			if (part.type === "text" && part.text.trim()) return false;
-			if (part.type === "thinking" && part.thinking.trim()) hasThinking = true;
 		}
-		if (!hasThinking) return false;
 		const blocks = this.assistantThinking.get(component);
-		if (!blocks) return true;
-		return blocks.every(block => !block.isExpanded);
+		if (blocks && blocks.length > 0) {
+			return blocks.every(block => !block.isActive);
+		}
+		let hasThinkingRun = false;
+		for (const run of this.timings.runs(message)) {
+			if (!run.hasText && !run.active && run.ms === undefined) continue;
+			if (run.active) return false;
+			hasThinkingRun = true;
+		}
+		return hasThinkingRun;
+	}
+
+	private isThoughtOnlyCollapsed(component: Component): boolean {
+		if (!this.isThoughtOnlyCandidate(component)) return false;
+		const blocks = this.assistantThinking.get(component);
+		if (!blocks || blocks.length === 0) return true;
+		return blocks.every(block => !block.isExpanded && block !== this.selected);
+	}
+
+	private collapseThought(component: AssistantMessageComponent): void {
+		const blocks = this.assistantThinking.get(component);
+		if (!blocks) return;
+		for (const block of blocks) {
+			if (this.selected === block) this.selected = undefined;
+			if (block.isExpanded) block.setExpanded(false);
+		}
+	}
+
+	private latestThinkingBlock(): ThinkingBlock | undefined {
+		if (!this.chat) return this.latest;
+		const children = this.chat.children;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const child = children[i];
+			if (!(child instanceof AssistantMessageComponent)) continue;
+			const blocks = this.assistantThinking.get(child);
+			if (!blocks) continue;
+			for (let j = blocks.length - 1; j >= 0; j--) {
+				if (blocks[j].hasBody) return blocks[j];
+			}
+		}
+		return this.latest;
 	}
 
 	handleKey(data: string, keys: KeybindingsManager): boolean {
@@ -566,9 +693,10 @@ export class ThinkingTranscript {
 			const bound = Object.values(keys.getUserBindings()).some(binding =>
 				Array.isArray(binding) ? binding.includes("ctrl+e") : binding === "ctrl+e");
 			if (bound) return false;
-			const block = this.selected ?? this.latest;
+			const block = this.selected ?? this.latestThinkingBlock();
 			if (!block) return false;
 			block.setExpanded();
+			this.groupTracker.markDirty();
 			return true;
 		}
 		if (!this.selected) {
@@ -579,7 +707,8 @@ export class ThinkingTranscript {
 		}
 		if (matchesKey(data, "right")) this.selected.setExpanded(true);
 		else if (matchesKey(data, "left")) this.selected.setExpanded(false);
-		else { this.selected = undefined; return false; }
+		else { this.selected = undefined; this.groupTracker.markDirty(); return false; }
+		this.groupTracker.markDirty();
 		return true;
 	}
 
@@ -594,8 +723,11 @@ export class ThinkingTranscript {
 			}
 		}
 		if (!this.chat) return;
+		this.bindChat(this.chat);
 		const children = this.chat.children;
+		let childrenChanged = false;
 		if (children[this.count - 1] !== this.last) {
+			childrenChanged = true;
 			if (this.manager) this.promptSource.restoreImages(this.chat, this.manager, this.pi.getSettings().outputPad ?? 1);
 			const present = new Set(children);
 			for (const [component, restore] of this.mounted) {
@@ -609,6 +741,7 @@ export class ThinkingTranscript {
 		for (; this.count < children.length; this.count++) {
 			const child = children[this.count];
 			if (this.mounted.has(child)) continue;
+			childrenChanged = true;
 			if (child instanceof AssistantMessageComponent) this.decorate(child);
 			else if (child instanceof UserMessageComponent) {
 				if (skillArgumentRows(children, this.count - 2)) continue;
@@ -618,7 +751,13 @@ export class ThinkingTranscript {
 			} else if (child instanceof BashExecutionComponent) {
 				this.mounted.set(child, decorateBashExecution(child, this.theme, () => this.tui.mode === "fullscreen", this.requestToolFrame, this.compact));
 			} else if (child instanceof ToolExecutionComponent) {
-				this.mounted.set(child, decorateToolSpacing(child, this.chat, () => this.compact().enabled, prev => this.isThoughtOnlyCollapsed(prev)));
+				this.mounted.set(child, decorateToolSpacing(
+					child, this.chat, () => this.compact().enabled,
+					prev => this.isThoughtOnlyCollapsed(prev),
+					prev => this.isEmptyAssistantComponent(prev),
+					() => this.isCompactGroupingActive(),
+					this.groupTracker,
+				));
 			} else if (child instanceof Text) {
 				this.mounted.set(child, alignNotice(child, () => this.tui.mode === "fullscreen", () => this.pi.getSettings().outputPad ?? 1));
 			} else if (isPluginRecord(child)) {
@@ -626,6 +765,7 @@ export class ThinkingTranscript {
 				if (restore) this.mounted.set(child, restore);
 			}
 		}
+		if (childrenChanged) this.groupTracker.markDirty();
 		this.last = children.at(-1);
 	}
 
@@ -670,6 +810,7 @@ export class ThinkingTranscript {
 			const fullscreen = this.tui.mode === "fullscreen";
 			const slots = content.children.flatMap((child, index) => child instanceof MouseRegion || child instanceof Markdown ? [index] : []);
 			const framed = new Map<Component, ThinkingBlock>();
+			const renderedBlocks: ThinkingBlock[] = [];
 			let inserted = 0;
 			for (const run of this.timings.runs(message)) {
 				if (!run.hasText && !run.active && run.ms === undefined) continue;
@@ -682,8 +823,10 @@ export class ThinkingTranscript {
 				}
 				const block: ThinkingBlock = blocks.get(run.start) ?? new ThinkingBlock(
 					this.theme, this.tui, hidden, () => this.selected === block, this.compact, canDeferMarkdown,
+					() => this.groupTracker.markDirty(),
 				);
 				blocks.set(run.start, block);
+				renderedBlocks.push(block);
 				block.update(body, inner instanceof Markdown ? 0 : pad, run.active, run.ms);
 				if (!body) {
 					const afterPrevious = (slots[run.visibleBlocks - 1] ?? -1) + 1 + inserted;
@@ -701,6 +844,7 @@ export class ThinkingTranscript {
 						if (event.type !== "click" || event.button !== "left") return undefined;
 						this.selected = block;
 						block.setExpanded();
+						this.groupTracker.markDirty();
 						return { handled: true };
 					});
 					regions.set(block, region);
@@ -708,8 +852,12 @@ export class ThinkingTranscript {
 				framed.set(region, block);
 				content.children[nativeSlot + inserted] = region;
 			}
+			if (renderedBlocks.length) {
+				this.assistantThinking.set(component, renderedBlocks);
+			} else {
+				this.assistantThinking.delete(component);
+			}
 			if (framed.size) {
-				this.assistantThinking.set(component, Array.from(framed.values()));
 				for (const [i, child] of content.children.entries()) {
 					if (!(child instanceof Spacer)) continue;
 					const above = framed.get(content.children[i - 1]);
@@ -732,24 +880,106 @@ export class ThinkingTranscript {
 					}
 				}
 			}
+			this.groupTracker.markDirty();
 		};
 		const changeVisibility = (hide: boolean) => {
 			hidden = hide;
 			setHidden.call(component, false);
 			if (this.enabled) {
 				for (const block of blocks.values()) block.setHidden(hide);
+				this.groupTracker.markDirty();
 				this.onHideThinkingChange?.(hide);
 			}
 		};
 		const changePad = (value: number) => { pad = value; setPad.call(component, value); };
+		const originalRender = component.render;
+		const originalHandleMouse = component.handleMouse;
+		let strippedLead = false;
+		let lastOrigHeight = 0;
+		const renderAssistant: Component["render"] = width => {
+			if (!this.isCompactGroupingActive() || !this.chat) {
+				strippedLead = false;
+				return originalRender.call(component, width);
+			}
+			const role = this.groupTracker.getRole(this.chat, component);
+			if (!role) {
+				strippedLead = false;
+				return originalRender.call(component, width);
+			}
+			if (role.kind === "follower") {
+				if (!role.group.expanded) {
+					strippedLead = false;
+					return EMPTY_LINES;
+				}
+				const raw = originalRender.call(component, width);
+				lastOrigHeight = raw.length;
+				if (raw.length > 0 && raw[0] === "") {
+					strippedLead = true;
+					return raw.slice(1);
+				}
+				strippedLead = false;
+				return raw;
+			}
+			if (role.kind === "leader") {
+				if (!role.group.expanded) {
+					strippedLead = false;
+					return this.groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width);
+				}
+				const raw = originalRender.call(component, width);
+				lastOrigHeight = raw.length;
+				strippedLead = false;
+				return this.groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width, raw);
+			}
+			// "tight-thought": standalone collapsed Thought-only after a non-failed tool/group.
+			const raw = originalRender.call(component, width);
+			lastOrigHeight = raw.length;
+			if (raw.length > 0 && raw[0] === "") {
+				strippedLead = true;
+				return raw.slice(1);
+			}
+			strippedLead = false;
+			return raw;
+		};
+		const handleMouseAssistant: typeof component.handleMouse = event => {
+			if (this.isCompactGroupingActive() && this.chat) {
+				const role = this.groupTracker.getRole(this.chat, component);
+				if (role?.kind === "follower") {
+					if (!role.group.expanded) return undefined;
+					if (strippedLead) {
+						return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
+					}
+					return originalHandleMouse.call(component, event);
+				}
+				if (role?.kind === "leader") {
+					const headerY = role.needsLeadSpacer ? 1 : 0;
+					if (event.type === "click" && event.button === "left" && event.y === headerY) {
+						this.groupTracker.setGroupExpanded(role.group, !role.group.expanded);
+						return handledMouse(component, event);
+					}
+					if (!role.group.expanded) return undefined;
+					if (event.y <= headerY) return undefined;
+					const hadSpacer = this.groupTracker.getExpandedLeaderSpacerInfo(component);
+					const origY = event.y - (headerY + 1) + (hadSpacer ? 1 : 0);
+					return originalHandleMouse.call(component, { ...event, y: origY, height: lastOrigHeight || event.height });
+				}
+				if (strippedLead) {
+					return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
+				}
+			}
+			return originalHandleMouse.call(component, event);
+		};
 		component.updateContent = decorateContent;
 		component.setOutputPad = changePad;
 		component.setHideThinkingBlock = changeVisibility;
+		component.render = renderAssistant;
+		component.handleMouse = handleMouseAssistant;
 		this.mounted.set(component, () => {
 			for (const restore of markdownRestores.values()) restore();
 			markdownRestores.clear();
 			if (component.updateContent === decorateContent) component.updateContent = update;
 			if (component.setOutputPad === changePad) component.setOutputPad = setPad;
+			if (component.render === renderAssistant) component.render = originalRender;
+			if (component.handleMouse === handleMouseAssistant) component.handleMouse = originalHandleMouse;
 			if (component.setHideThinkingBlock === changeVisibility) {
 				component.setHideThinkingBlock = setHidden;
 				setHidden.call(component, hidden);
@@ -830,23 +1060,77 @@ function isEmptyAssistant(component: Component): boolean {
 	return message.stopReason !== "length" && message.stopReason !== "error" && message.stopReason !== "aborted";
 }
 
+function handledMouse(component: Component, event: TuiMouseEvent) {
+	return {
+		handled: true as const,
+		target: {
+			component,
+			originX: event.screenX - event.x,
+			originY: event.screenY - event.y,
+			width: event.width,
+			height: event.height,
+		},
+	};
+}
+
 function decorateToolSpacing(
 	component: ToolExecutionComponent,
 	chat: Container,
 	compact: () => boolean,
 	isThoughtOnlyCollapsed: (prev: Component) => boolean,
+	isEmptyAssistantFn: (prev: Component) => boolean,
+	groupingActive: () => boolean,
+	groupTracker: CompactGroupTracker,
 ): () => void {
 	const originalRender = component.render;
 	const originalHandleMouse = component.handleMouse;
+	const host = component as unknown as { updateDisplay?: () => void };
+	const originalUpdateDisplay = host.updateDisplay;
+	const wrappedUpdateDisplay = originalUpdateDisplay
+		? function(this: ToolExecutionComponent) {
+			groupTracker.markDirty();
+			return originalUpdateDisplay.call(this);
+		}
+		: undefined;
+	if (wrappedUpdateDisplay) host.updateDisplay = wrappedUpdateDisplay;
 	let strippedLead = false;
+	let lastOrigHeight = 0;
 	const renderTool: Component["render"] = width => {
+		if (groupingActive()) {
+			const role = groupTracker.getRole(chat, component);
+			if (role?.kind === "follower") {
+				if (!role.group.expanded) {
+					strippedLead = false;
+					return EMPTY_LINES;
+				}
+				const raw = originalRender.call(component, width);
+				lastOrigHeight = raw.length;
+				if (!raw.length || raw[0] !== "") {
+					strippedLead = false;
+					return raw;
+				}
+				strippedLead = true;
+				return raw.slice(1);
+			}
+			if (role?.kind === "leader") {
+				if (!role.group.expanded) {
+					strippedLead = false;
+					return groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width);
+				}
+				const raw = originalRender.call(component, width);
+				lastOrigHeight = raw.length;
+				strippedLead = false;
+				return groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width, raw);
+			}
+		}
 		const raw = originalRender.call(component, width);
+		lastOrigHeight = raw.length;
 		if (!compact() || !raw.length || raw[0] !== "" || isFailedTool(component)) {
 			strippedLead = false;
 			return raw;
 		}
 		let idx = chat.children.indexOf(component) - 1;
-		while (idx >= 0 && isEmptyAssistant(chat.children[idx])) idx--;
+		while (idx >= 0 && isEmptyAssistantFn(chat.children[idx])) idx--;
 		const prev = idx >= 0 ? chat.children[idx] : undefined;
 		const tighten = (prev instanceof ToolExecutionComponent && !isFailedTool(prev)) ||
 			(prev !== undefined && isThoughtOnlyCollapsed(prev));
@@ -858,7 +1142,31 @@ function decorateToolSpacing(
 		return raw.slice(1);
 	};
 	const handleMouseTool: typeof component.handleMouse = event => {
-		if (strippedLead) return originalHandleMouse.call(component, { ...event, y: event.y + 1 });
+		if (groupingActive()) {
+			const role = groupTracker.getRole(chat, component);
+			if (role?.kind === "follower") {
+				if (!role.group.expanded) return undefined;
+				if (strippedLead) {
+					return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
+				}
+				return originalHandleMouse.call(component, event);
+			}
+			if (role?.kind === "leader") {
+				const headerY = role.needsLeadSpacer ? 1 : 0;
+				if (event.type === "click" && event.button === "left" && event.y === headerY) {
+					groupTracker.setGroupExpanded(role.group, !role.group.expanded);
+					return handledMouse(component, event);
+				}
+				if (!role.group.expanded) return undefined;
+				if (event.y <= headerY) return undefined;
+				const hadSpacer = groupTracker.getExpandedLeaderSpacerInfo(component);
+				const origY = event.y - (headerY + 1) + (hadSpacer ? 1 : 0);
+				return originalHandleMouse.call(component, { ...event, y: origY, height: lastOrigHeight || event.height });
+			}
+		}
+		if (strippedLead) {
+			return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
+		}
 		return originalHandleMouse.call(component, event);
 	};
 	component.render = renderTool;
@@ -866,6 +1174,7 @@ function decorateToolSpacing(
 	return () => {
 		if (component.render === renderTool) component.render = originalRender;
 		if (component.handleMouse === handleMouseTool) component.handleMouse = originalHandleMouse;
+		if (wrappedUpdateDisplay && host.updateDisplay === wrappedUpdateDisplay) host.updateDisplay = originalUpdateDisplay;
 	};
 }
 

@@ -1,4 +1,4 @@
-import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type MarkdownTheme, type TUI } from "@earendil-works/pi-tui";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { formatStatuslineRows, slateTheme } from "../src/appearance.ts";
@@ -139,6 +139,52 @@ try {
 		return msgComp.render(100);
 	});
 	transcript.dispose();
+
+	for (const count of [100, 200, 400, 800]) {
+		const longChat = new Container();
+		const longCfg = { enabled: true, streamingPreview: true };
+		const longTui = {
+			mode: "fullscreen",
+			terminal: { rows: 40, columns: 100, write() {} },
+			children: [new Container(), longChat],
+			requestRender() {},
+			getScreenLines: () => [],
+		} as unknown as TUI;
+		const longTranscript = new ThinkingTranscript({
+			getCommands: () => [],
+			getSettings: () => ({ hideThinkingBlock: false, outputPad: 1 }),
+			appendEntry() {},
+		} as never, longTui, darkTheme, undefined, undefined, undefined, undefined, () => longCfg);
+		(longTranscript as unknown as { chat: Container }).chat = longChat;
+		const renderer = resolveToolRenderer("read", () => undefined, () => true, undefined, () => longCfg);
+		for (let i = 0; i < count; i++) {
+			const asst = new AssistantMessageComponent(undefined, false, mdTheme, "Thought", 1, []);
+			asst.updateContent({
+				role: "assistant", api: "anthropic-messages", provider: "fixture", model: "fixture", stopReason: "toolUse", timestamp: 1,
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				content: [{ type: "toolCall", id: `tc-${i}`, name: "read", arguments: { path: `src/f${i}.ts` } }],
+			}, false);
+			longChat.addChild(asst);
+			const tool = new ToolExecutionComponent(
+				"read", `tc-${i}`, { path: `src/f${i}.ts` }, { outputPad: 1 },
+				{ name: "read", label: "read", description: "read", parameters: {}, execute: async () => ({ content: [], details: {} }), ...renderer } as never,
+				longTui, "/repo",
+			);
+			tool.updateResult({ content: [{ type: "text", text: "ok" }], details: {}, isError: false }, false);
+			longChat.addChild(tool);
+		}
+		longTranscript.prepare(undefined);
+		for (let w = 0; w < 3; w++) longChat.render(100);
+		const samples: number[] = [];
+		for (let s = 0; s < 7; s++) {
+			const t0 = performance.now();
+			longChat.render(100);
+			samples.push(performance.now() - t0);
+		}
+		samples.sort((a, b) => a - b);
+		console.log(`Compact long-session cached redraw (${count} calls, 100 cols): ${samples[3].toFixed(2)} ms (median of 7)`);
+		longTranscript.dispose();
+	}
 } finally {
 	(globalThis as Record<symbol, unknown>)[THEME_KEY] = prevTheme;
 }
