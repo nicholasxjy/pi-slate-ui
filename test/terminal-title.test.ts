@@ -47,7 +47,7 @@ test("parseTerminalTitleConfig handles booleans, objects, and invalid fields", (
 		enabled: true,
 		layout: "action-first",
 		persistOutcome: "all",
-		glyphs: "unicode",
+		glyphs: "none",
 	};
 	assert.deepEqual(parseTerminalTitleConfig(undefined), defaults);
 	assert.deepEqual(parseTerminalTitleConfig(true), defaults);
@@ -56,8 +56,8 @@ test("parseTerminalTitleConfig handles booleans, objects, and invalid fields", (
 	assert.deepEqual(parseTerminalTitleConfig("invalid"), defaults);
 	assert.deepEqual(parseTerminalTitleConfig(["action-only"]), defaults);
 	assert.deepEqual(
-		parseTerminalTitleConfig({ layout: "context-first", persistOutcome: "attention", glyphs: "none" }),
-		{ enabled: true, layout: "context-first", persistOutcome: "attention", glyphs: "none" },
+		parseTerminalTitleConfig({ layout: "context-first", persistOutcome: "attention", glyphs: "unicode" }),
+		{ enabled: true, layout: "context-first", persistOutcome: "attention", glyphs: "unicode" },
 	);
 	assert.deepEqual(
 		parseTerminalTitleConfig({ layout: "bogus", persistOutcome: 42, glyphs: null }),
@@ -182,7 +182,8 @@ function fixture(
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	t.mock.method(performance, "now", () => Date.now());
 	const prefix = typeof opts === "string" ? opts : (opts.prefix ?? "π");
-	const config = typeof opts === "object" ? opts.config : undefined;
+	// Show state transitions even when the task text stays the same.
+	const config = { glyphs: "unicode" as const, ...(typeof opts === "object" ? opts.config : undefined) };
 	let name: string | undefined = typeof opts === "object" ? opts.sessionName : undefined;
 	const writes: string[] = [];
 	const original = (text: string) => { writes.push(text); };
@@ -629,10 +630,10 @@ test("slateUI preserves resting error produced during reload before session_star
 	await h.emit("agent_start");
 	await h.emit("message_end", { message: { role: "assistant", stopReason: "error" } });
 	await h.emit("agent_settled", { aborted: false });
-	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(h.writes.at(-1), "Error · EarlySession");
 
 	await h.emit("session_start", { reason: "reload" });
-	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(h.writes.at(-1), "Error · EarlySession");
 	assert.notEqual(h.terminal.setTitle, h.originalSetTitle);
 	assert.equal(h.inputListenerCount, 1);
 
@@ -645,7 +646,7 @@ test("slateUI preserves resting error produced during reload before session_star
 	await h.emit("agent_start");
 	await h.emit("message_end", { message: { role: "assistant", stopReason: "error" } });
 	await h.emit("agent_settled", { aborted: false });
-	assert.equal(h.writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(h.writes.at(-1), "Error · EarlySession");
 	const countBeforeReload = h.writes.length;
 	await h.emit("session_start", { reason: "reload" });
 	assert.equal(h.terminal.setTitle, h.originalSetTitle);
@@ -740,12 +741,12 @@ test("slateUI preserves resting error when earlier extension settles before sess
 	await emit("agent_start");
 	await emit("message_end", { message: { role: "assistant", stopReason: "error" } });
 	await emit("agent_settled", { aborted: false });
-	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(writes.at(-1), "Error · EarlySession");
 
 	// Slate's session_start for the same session preserves the resting error and guards post-bind writes.
 	await emit("session_start", { reason: "startup" });
 	terminal.setTitle("π - EarlySession - project");
-	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(writes.at(-1), "Error · EarlySession");
 	assert.notEqual(terminal.setTitle, originalSetTitle);
 
 	// Switching via /new (even if the mock sessionId stayed the same) clears the old resting error and releases guard.
@@ -760,7 +761,7 @@ test("slateUI preserves resting error when earlier extension settles before sess
 	await emit("message_end", { message: { role: "assistant", stopReason: "error" } });
 	await emit("agent_settled", { aborted: false });
 	await emit("session_start", { reason: "resume" });
-	assert.equal(writes.at(-1), "✗ Error · EarlySession");
+	assert.equal(writes.at(-1), "Error · EarlySession");
 	assert.notEqual(terminal.setTitle, originalSetTitle);
 	await emit("session_start", { reason: "new" });
 	assert.equal(terminal.setTitle, originalSetTitle);
@@ -1306,7 +1307,7 @@ test("slateUI never leaks interleaved or shrunk hidden thinking blocks and recov
 		},
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 1 },
 	});
-	assert.equal(h.writes.at(-1), "◇ Recovered block 1 · EarlySession");
+	assert.equal(h.writes.at(-1), "Recovered block 1 · EarlySession");
 
 	// Next turn resets scanner and reuses contentIndex 0 cleanly.
 	await h.emit("agent_settled", { aborted: false });
@@ -1316,7 +1317,7 @@ test("slateUI never leaks interleaved or shrunk hidden thinking blocks and recov
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Fresh message**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(h.writes.at(-1), "◇ Fresh message · EarlySession");
+	assert.equal(h.writes.at(-1), "Fresh message · EarlySession");
 	await h.emit("session_shutdown");
 });
 
@@ -1456,12 +1457,12 @@ test("slateUI hides thinking heading on live visibility toggle without any new d
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(h.writes.at(-1), "◇ Locating title state · EarlySession");
+	assert.equal(h.writes.at(-1), "Locating title state · EarlySession");
 
 	// Toggle hideThinkingBlock WITHOUT any new message_update/delta; footer render picks it up immediately.
 	settings.hideThinkingBlock = true;
 	h.footer?.render?.(120);
-	assert.equal(h.writes.at(-1), "◇ Thinking · EarlySession");
+	assert.equal(h.writes.at(-1), "Thinking · EarlySession");
 
 	// Re-show thinking and verify a new standalone heading appears again cleanly.
 	settings.hideThinkingBlock = false;
@@ -1470,7 +1471,7 @@ test("slateUI hides thinking heading on live visibility toggle without any new d
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n**Second safe step**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(h.writes.at(-1), "◇ Second safe step · EarlySession");
+	assert.equal(h.writes.at(-1), "Second safe step · EarlySession");
 	await h.emit("session_shutdown");
 });
 
@@ -1583,11 +1584,11 @@ test("slateUI preserves runtime hide state even when merged project settings sta
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Locating title state**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(writes.at(-1), "◇ Locating title state · ProjSession");
+	assert.equal(writes.at(-1), "Locating title state · ProjSession");
 
 	// Runtime Ctrl+T hides thinking while merged project setting stays false.
 	assistantComp.setHideThinkingBlock(true);
-	assert.equal(writes.at(-1), "◇ Thinking · ProjSession");
+	assert.equal(writes.at(-1), "Thinking · ProjSession");
 
 	// Rerendering header/footer and streaming another heading into the SAME block must NOT leak it!
 	headerComp?.render?.(100);
@@ -1597,7 +1598,7 @@ test("slateUI preserves runtime hide state even when merged project settings sta
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
 	for (const w of writes) assert.ok(!w.includes("Reviewing cost plan"), w);
-	assert.equal(writes.at(-1), "◇ Thinking · ProjSession");
+	assert.equal(writes.at(-1), "Thinking · ProjSession");
 
 	// /new preserves runtime hide state when persisted settings did not change.
 	await emit("agent_settled", { aborted: false });
@@ -1628,7 +1629,7 @@ test("slateUI preserves runtime hide state even when merged project settings sta
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "The password is **EXAMPLE_VALUE**\n**Final visible step**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(writes.at(-1), "◇ Final visible step · ProjSession");
+	assert.equal(writes.at(-1), "Final visible step · ProjSession");
 	await emit("session_shutdown");
 });
 
@@ -1674,7 +1675,7 @@ test("slateUI wires message_update streaming headings, respects hideThinkingBloc
 		message: { role: "assistant", content: [{ type: "thinking", thinking: "**Analyzing layout**\n" }] },
 		assistantMessageEvent: { type: "thinking_delta", contentIndex: 0 },
 	});
-	assert.equal(h.writes.at(-1), "◇ Analyzing layout · EarlySession");
+	assert.equal(h.writes.at(-1), "Analyzing layout · EarlySession");
 	// Toggling hideThinkingBlock on mid-turn clears any active thinking heading back to generic Thinking.
 	settings.hideThinkingBlock = true;
 	await h.emit("message_update", {

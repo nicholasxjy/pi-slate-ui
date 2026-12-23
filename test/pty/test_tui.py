@@ -989,8 +989,8 @@ def verify_titles(pi, tmux):
         with terminal(pi, tmux, entries, prepare=prepare_title) as term:
             gate = term.workspace / "build.done"
             native = f"π - {SESSION_NAME} - workspace"
-            expected_build = f"● Build · {SESSION_NAME}"
-            expected_done = f"✓ Done · {SESSION_NAME}"
+            expected_build = f"Build · {SESSION_NAME}"
+            expected_done = f"Done · {SESSION_NAME}"
             term.wait(f"Build after startup with {entries[0].name} first", lambda s: (
                 (term.workspace / "startup.done").exists() and empty_composer(s, WIDE)
             ))
@@ -1006,11 +1006,11 @@ def verify_titles(pi, tmux):
                 gate.unlink()
                 term.type("PTY rename title")
                 term.key("Enter")
-                term.wait("summary with live renamed anchor before delayed event", lambda _: term.title() == "● Build · Renamed")
+                term.wait("summary with live renamed anchor before delayed event", lambda _: term.title() == "Build · Renamed")
                 gate.touch()
                 term.wait("delayed rename settles with renamed anchor", lambda s: (
                     (term.workspace / "rename.delivered").exists() and s.count(FINISHED) == 2
-                    and term.title() == "✓ Done · Renamed"
+                    and term.title() == "Done · Renamed"
                 ))
                 term.key("a")
                 term.wait("latest native title after acknowledging rename", lambda _: term.title() == "π - Renamed - workspace")
@@ -1020,11 +1020,11 @@ def verify_titles(pi, tmux):
                 term.key("Enter")
                 term.wait("parallel empty IDs", lambda _: all(
                     (term.workspace / f"{name}.started").exists() for name in ("Long", "Short")
-                ) and term.title() == f"● Long · {SESSION_NAME}")
+                ) and term.title() == f"Long · {SESSION_NAME}")
                 (term.workspace / "Short.done").touch()
                 term.wait("short tool completed", lambda _: (term.workspace / "short.finished").exists())
                 actual = term.title()
-                assert actual == f"● Long · {SESSION_NAME}", f"expected Long after Short ended, got {actual!r}"
+                assert actual == f"Long · {SESSION_NAME}", f"expected Long after Short ended, got {actual!r}"
                 (term.workspace / "Long.done").touch()
                 term.wait("resting Done after parallel tools", lambda s: s.count(FINISHED) == 2 and term.title() == expected_done)
                 term.key("a")
@@ -1038,13 +1038,13 @@ def verify_titles(pi, tmux):
         with terminal(pi, tmux, entries, prepare=prepare_thinking) as term:
             screen = term.wait(f"startup thinking with {entries[0].name} first", lambda s: (
                 (term.workspace / "startup-thinking.ready").exists() and empty_composer(s, WIDE)
-                and "Thinking…" in s and term.title() == f"◇ Thinking · {SESSION_NAME}"
+                and "Thinking…" in s and term.title() == f"Thinking · {SESSION_NAME}"
             ))
             elapsed = re.search(r"Thinking… [\d.]+s", screen).group()
             term.wait("startup thinking clock advances", lambda s: "Thinking…" in s and elapsed not in s)
             (term.workspace / "title-thinking.done").touch()
             term.wait("startup thinking settled", lambda s: (
-                "Worked for" in s and term.title() == f"✓ Done · {SESSION_NAME}"
+                "Worked for" in s and term.title() == f"Done · {SESSION_NAME}"
             ))
             session, = (term.root / "sessions").glob("*.jsonl")
             records = [json.loads(line) for line in session.read_text(encoding="utf-8").splitlines()]
@@ -1062,7 +1062,7 @@ def verify_titles(pi, tmux):
 
         with terminal(pi, tmux, entries, prepare=prepare_settled_error) as term:
             native = f"π - {SESSION_NAME} - workspace"
-            expected_error = f"✗ Error · {SESSION_NAME}"
+            expected_error = f"Error · {SESSION_NAME}"
             term.wait(f"settled error after startup with {entries[0].name} first", lambda s: (
                 (term.workspace / "startup-error.done").exists() and empty_composer(s, WIDE)
             ))
@@ -1095,7 +1095,7 @@ def verify_titles(pi, tmux):
 
         with terminal(pi, tmux, entries, prepare=prepare_reload_error) as term:
             native = f"π - {SESSION_NAME} - workspace"
-            expected_error = f"✗ Error · {SESSION_NAME}"
+            expected_error = f"Error · {SESSION_NAME}"
             wait_for_welcome(term)
             term.type("/reload")
             term.key("Enter")
@@ -1109,8 +1109,15 @@ def verify_titles(pi, tmux):
     print("PASS reload-time settled error preserved and acknowledged in both extension orders", flush=True)
     with terminal(pi, tmux, (EXTENSION, lifecycle), prepare=prepare_title) as term:
         verify_compaction_titles(term)
-    with terminal(pi, tmux, (lifecycle, EXTENSION), prepare=prepare_title) as term:
+
+    def prepare_unicode_title(term):
+        prepare_title(term)
+        settings = term.root / "agent" / "settings.json"
+        settings.write_text(json.dumps({**json.loads(settings.read_text()), "terminalTitle": {"glyphs": "unicode"}}), encoding="utf-8")
+
+    with terminal(pi, tmux, (lifecycle, EXTENSION), prepare=prepare_unicode_title) as term:
         verify_terminal_title(term)
+
     def prepare_regular_hide(term):
         (term.workspace / "skip-startup-title.flag").write_text("", encoding="utf-8")
 
@@ -1118,16 +1125,16 @@ def verify_titles(pi, tmux):
         term.wait("regular prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
         term.type("PTY title sticky task")
         term.key("Enter")
-        term.wait("regular cold-start thinking heading", lambda _: term.title() == f"◇ Locating title state · {SESSION_NAME}")
+        term.wait("regular cold-start thinking heading", lambda _: term.title() == f"Locating title state · {SESSION_NAME}")
         term.key("C-t")
-        term.wait("regular Ctrl+T hides thinking heading without new delta", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+        term.wait("regular Ctrl+T hides thinking heading without new delta", lambda _: term.title() == f"Thinking · {SESSION_NAME}")
         term.key("C-t")
         (term.workspace / "sticky-think1.done").touch()
         term.wait("regular sticky summary after unhide", lambda s: (
-            "PTY sticky finished" not in s and term.title() == f"◇ 检查终端标题状态机 · {SESSION_NAME}"
+            "Thinking…" in s and term.title() == f"检查终端标题状态机 · {SESSION_NAME}"
         ))
         (term.workspace / "sticky-think2.done").touch()
-        term.wait("regular Done after sticky task", lambda s: "PTY sticky finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+        term.wait("regular Done after sticky task", lambda s: "PTY sticky finished" in s and term.title() == f"Done · {SESSION_NAME}")
     print("PASS regular-mode live Ctrl+T thinking title hide without new delta", flush=True)
     for mode in ("fullscreen", "regular"):
         for project_override in (True, False):
@@ -1150,24 +1157,24 @@ def verify_titles(pi, tmux):
                     term.wait(f"{label} prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
                 term.type("PTY title project hide")
                 term.key("Enter")
-                term.wait(f"{label} initial thinking heading", lambda _: term.title() == f"◇ Locating title state · {SESSION_NAME}")
+                term.wait(f"{label} initial thinking heading", lambda _: term.title() == f"Locating title state · {SESSION_NAME}")
                 term.key("C-t")
-                term.wait(f"{label} Ctrl+T hides thinking title", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+                term.wait(f"{label} Ctrl+T hides thinking title", lambda _: term.title() == f"Thinking · {SESSION_NAME}")
                 (term.workspace / "project-hide-1.done").touch()
                 term.wait(f"{label} second thinking delta sent", lambda _: (term.workspace / "project-hide-2.sent").exists())
                 time.sleep(0.35)
-                assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{label}: leaked hidden delta: {term.title()!r}"
+                assert term.title() == f"Thinking · {SESSION_NAME}", f"{label}: leaked hidden delta: {term.title()!r}"
                 # Re-show thinking explicitly, then verify cross-hide inline bold and Round-3/4 privacy lines stay filtered.
                 term.key("C-t")
                 term.wait(f"{label} unhide thinking status", lambda s: "Thinking blocks: visible" in s)
                 (term.workspace / "project-hide-2.done").touch()
                 term.wait(f"{label} unsafe thinking lines sent", lambda _: (term.workspace / "project-hide-3.sent").exists())
                 time.sleep(0.35)
-                assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{label}: leaked unsafe line: {term.title()!r}"
+                assert term.title() == f"Thinking · {SESSION_NAME}", f"{label}: leaked unsafe line: {term.title()!r}"
                 (term.workspace / "project-hide-3.done").touch()
-                term.wait(f"{label} final visible heading after unhide", lambda _: term.title() == f"◇ Final visible step · {SESSION_NAME}")
+                term.wait(f"{label} final visible heading after unhide", lambda _: term.title() == f"Final visible step · {SESSION_NAME}")
                 (term.workspace / "project-hide-4.done").touch()
-                term.wait(f"{label} Done after project hide", lambda s: "PTY project hide finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+                term.wait(f"{label} Done after project hide", lambda s: "PTY project hide finished" in s and term.title() == f"Done · {SESSION_NAME}")
     print("PASS fullscreen/regular x project-settings runtime hide, cross-hide inline bold, and dotfile/punct/Windows privacy", flush=True)
     for mode in ("fullscreen", "regular"):
         def prepare_hidden_reset(term):
@@ -1182,9 +1189,9 @@ def verify_titles(pi, tmux):
                 term.wait(f"{mode} hidden reset prompt ready", lambda s: "\n❯" in s and "PTY Model" in s)
             term.type("PTY title hidden reset")
             term.key("Enter")
-            term.wait(f"{mode} initial visible heading", lambda _: term.title() == f"◇ Initial visible · {SESSION_NAME}")
+            term.wait(f"{mode} initial visible heading", lambda _: term.title() == f"Initial visible · {SESSION_NAME}")
             term.key("C-t")
-            term.wait(f"{mode} Ctrl+T hides initial visible", lambda _: term.title() == f"◇ Thinking · {SESSION_NAME}")
+            term.wait(f"{mode} Ctrl+T hides initial visible", lambda _: term.title() == f"Thinking · {SESSION_NAME}")
             (term.workspace / "hidden-reset-1.done").touch()
             term.wait(f"{mode} interleaved hidden chunks sent", lambda _: (term.workspace / "hidden-reset-2.sent").exists())
             term.key("C-t")
@@ -1192,11 +1199,11 @@ def verify_titles(pi, tmux):
             (term.workspace / "hidden-reset-2.done").touch()
             term.wait(f"{mode} interleaved continuation and shrunk end sent", lambda _: (term.workspace / "hidden-reset-3.sent").exists())
             time.sleep(0.35)
-            assert term.title() == f"◇ Thinking · {SESSION_NAME}", f"{mode}: leaked hidden content after interleave/shrink: {term.title()!r}"
+            assert term.title() == f"Thinking · {SESSION_NAME}", f"{mode}: leaked hidden content after interleave/shrink: {term.title()!r}"
             (term.workspace / "hidden-reset-3.done").touch()
-            term.wait(f"{mode} safe recovered block 1", lambda _: term.title() == f"◇ Safe recovered block 1 · {SESSION_NAME}")
+            term.wait(f"{mode} safe recovered block 1", lambda _: term.title() == f"Safe recovered block 1 · {SESSION_NAME}")
             (term.workspace / "hidden-reset-4.done").touch()
-            term.wait(f"{mode} Done after hidden reset", lambda s: "PTY hidden reset finished" in s and term.title() == f"✓ Done · {SESSION_NAME}")
+            term.wait(f"{mode} Done after hidden reset", lambda s: "PTY hidden reset finished" in s and term.title() == f"Done · {SESSION_NAME}")
             raw = osc_log.read_bytes()
             titles = [m.group(1) for m in re.finditer(rb"\x1b\][012];([^\x07\x1b]*)", raw)]
             assert not any(b"EXAMPLE_INTERLEAVED" in t for t in titles), f"{mode}: OSC leaked EXAMPLE_INTERLEAVED: {titles!r}"
@@ -1218,7 +1225,7 @@ def verify_compaction_titles(term):
 
     term.wait("startup build running", lambda s: (term.workspace / "startup.done").exists() and empty_composer(s, WIDE))
     (term.workspace / "build.done").touch()
-    term.wait("startup Done title", lambda s: FINISHED in s and title() == f"✓ Done · {SESSION_NAME}")
+    term.wait("startup Done title", lambda s: FINISHED in s and title() == f"Done · {SESSION_NAME}")
     acknowledge()
 
     settings = term.root / "agent" / "settings.json"
@@ -1232,7 +1239,7 @@ def verify_compaction_titles(term):
         "Reloaded keybindings" in s and empty_composer(s, WIDE)
     ))
 
-    # Post-turn threshold compaction cancelled via Escape -> ⊘ Interrupted.
+    # Post-turn threshold compaction cancelled via Escape -> Interrupted.
     submit("/new")
     wait_for_welcome(term)
     compact_wait = term.workspace / "compact-wait.flag"
@@ -1240,21 +1247,21 @@ def verify_compaction_titles(term):
     compact_wait.write_text("", encoding="utf-8")
     submit("pty-prompt-compact-test")
     term.wait("threshold compaction running", lambda _: (
-        (term.workspace / "compact.started").exists() and title() == "↻ Compacting · workspace"
+        (term.workspace / "compact.started").exists() and title() == "Compacting · workspace"
     ))
     term.key("Escape")
-    term.wait("cancelled threshold compaction persists Interrupted", lambda _: title() == "⊘ Interrupted · workspace")
+    term.wait("cancelled threshold compaction persists Interrupted", lambda _: title() == "Interrupted · workspace")
     term.key("a")
     term.wait("native title after acknowledging cancelled compaction", lambda _: title() == "π - workspace")
     term.key("BSpace")
 
-    # Post-turn threshold compaction summary failure -> ✗ Error.
+    # Post-turn threshold compaction summary failure -> Error.
     compact_wait.unlink()
     compact_fail.write_text("", encoding="utf-8")
     submit("/new")
     wait_for_welcome(term)
     submit("pty-prompt-compact-test")
-    term.wait("failed threshold compaction persists Error", lambda _: title() == "✗ Error · workspace")
+    term.wait("failed threshold compaction persists Error", lambda _: title() == "Error · workspace")
     term.key("a")
     term.wait("native title after acknowledging failed compaction", lambda _: title() == "π - workspace")
     term.key("BSpace")
@@ -1268,9 +1275,9 @@ def verify_compaction_titles(term):
     ))
     assert title() == "π - workspace", f"expected native title before agent_start, got {title()!r}"
     (term.workspace / "delay-before-agent-start.release").touch()
-    term.wait("thinking title after agent_start", lambda _: title() == "◇ Thinking · workspace")
+    term.wait("thinking title after agent_start", lambda _: title() == "Thinking · workspace")
     (term.workspace / "title-thinking.done").touch()
-    term.wait("Done after thinking completes", lambda _: title() == "✓ Done · workspace")
+    term.wait("Done after thinking completes", lambda _: title() == "Done · workspace")
     term.key("a")
     term.wait("native title after acknowledging thinking turn", lambda _: title() == "π - workspace")
     print("PASS post-turn and pre-prompt threshold compaction titles", flush=True)

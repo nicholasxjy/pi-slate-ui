@@ -42,17 +42,18 @@ In fullscreen mode, `R` and `W` show cumulative cache reads and writes across th
 
 ### Terminal title
 
-In interactive sessions, Slate turns the terminal title into a compact multi-tab status indicator that latches onto the current subtask across thinking turns and tool gaps:
+By default, Slate shows the current task or status followed by the session name or directory, with no leading icon. A tab might read `Build · pi-slate-ui` while a command runs and `Done · pi-slate-ui` when it finishes.
 
-- `●` active task or tool state (captures newline-terminated `# Summary:` / `// Summary:` comments early from streaming tool calls; waits for completion on `description` / `summary` fields; falls back to coarse built-in groups like `Exploring code`, `Editing files`, or `Running shell` when unannotated)
-- `◇` thinking (keeps the latched task title visible while switching the glyph; before the first explicit summary arrives, may temporarily display a standalone bold thinking heading line when `hideThinkingBlock` is off, after filtering paths, filenames, URLs, flags, emails, assignments, and credentials)
-- `◆` waiting on a confirmation, selection, or input dialog (shows only the dialog type: `Confirm`, `Select`, `Input`, or `Waiting`)
-- `↻` compacting context
-- `✓` / `✗` / `⊘` completed, failed or truncated (`✗ Error` / `✗ Truncated`), or interrupted outcome (kept until your next keypress or input, then restored to Pi's native title)
+- Slate keeps the task visible during thinking and between tools. It picks up newline-terminated `# Summary:` or `// Summary:` comments as calls stream in and reads `description` and `summary` fields once complete. Unannotated tools use labels like `Exploring code`, `Editing files`, or `Running shell`.
+- Before the first summary, Slate may show a standalone bold thinking heading if `hideThinkingBlock` is off. It filters paths, filenames, URLs, flags, emails, assignments, and credentials.
+- Dialogs show only `Confirm`, `Select`, `Input`, or `Waiting`. Context compaction shows `Compacting`.
+- `Done`, `Error`, `Truncated`, or `Interrupted` stays visible until your next input restores Pi's native title.
 
-By default, titles lead with the state and subtask followed by the session name or directory (`● Build · pi-slate-ui`), keeping a 44-cell soft tab width (28-cell primary action budget with natural clause condensing on longer summaries) while letting wide titlebars expand up to 80 cells. Slate enforces dwell hysteresis so rapid tool churn never causes sub-second flashing while urgent states (`◆`, `✓`, `✗`, `⊘`) and initial task upgrades appear immediately. Slate does not read raw file paths, basenames, shell commands, user prompts, dialog text, or error details into the title and filters common credential patterns. Because arbitrary explicit summaries (`description`, `summary`, `# Summary:`, `// Summary:`) can still appear (for example, custom flags like `curl -u user:pass`), avoid putting sensitive information in summaries.
+Slate aims for 44 terminal cells, shortening long task descriptions to 28 cells at a natural break when possible. The full title can use up to 80 cells. Slate limits rapid title changes while showing the first task, dialogs, and outcomes immediately.
 
-To disable Slate's title handling entirely, add this top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`:
+Slate avoids copying raw file paths, shell commands, user prompts, dialog text, or error details into the title. Keep sensitive information out of explicit summaries because credential filters can miss custom formats such as `curl -u user:pass`.
+
+To disable Slate's title handling entirely, add the following top-level setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`.
 
 ```json
 {
@@ -60,7 +61,7 @@ To disable Slate's title handling entirely, add this top-level setting to `~/.pi
 }
 ```
 
-Or customize it with an object (all fields are optional):
+You can also customize individual settings. Each field is optional and the example shows the defaults.
 
 ```json
 {
@@ -68,14 +69,14 @@ Or customize it with an object (all fields are optional):
     "enabled": true,
     "layout": "action-first",
     "persistOutcome": "all",
-    "glyphs": "unicode"
+    "glyphs": "none"
   }
 }
 ```
 
-- `layout`: `"action-first"` (default), `"context-first"`, or `"action-only"`
-- `persistOutcome`: `"all"` (default), `"attention"` (errors and interruptions only), or `"none"` (restore immediately)
-- `glyphs`: `"unicode"` (default), `"attention"` (`◆` / `✗` / `⊘` only), or `"none"`
+- `layout` accepts `"action-first"`, `"context-first"`, or `"action-only"`.
+- `persistOutcome` accepts `"all"`, `"attention"` (errors, truncations, and interruptions only), or `"none"` (restore immediately).
+- `glyphs` defaults to `"none"`. Set it to `"attention"` for prompts, errors, truncations, and interruptions (`◆`, `✗`, `⊘`) or `"unicode"` to also mark active tasks (`●`), thinking (`◇`), compaction (`↻`), and completion (`✓`).
 
 ### Compact mode
 

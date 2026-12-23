@@ -50,7 +50,7 @@ const DEFAULT_CONFIG: TerminalTitleConfig = {
 	enabled: true,
 	layout: "action-first",
 	persistOutcome: "all",
-	glyphs: "unicode",
+	glyphs: "none",
 };
 
 const LAYOUTS = new Set<TerminalTitleLayout>(["action-first", "context-first", "action-only"]);
