@@ -20,10 +20,11 @@ export interface CompactGroup {
 	expandedState?: ExpandedGroupState;
 }
 
-export type CompactMemberRole =
-	| { kind: "leader"; group: CompactGroup; needsLeadSpacer: boolean }
-	| { kind: "follower"; group: CompactGroup }
-	| { kind: "tight-thought" };
+export interface CompactMemberRole {
+	kind: "leader" | "follower";
+	group: CompactGroup;
+	needsLeadSpacer: boolean;
+}
 
 export interface CompactGroupOptions {
 	isEmptyAssistant: (component: Component) => boolean;
@@ -129,13 +130,6 @@ export function isEligibleCompactTool(component: Component): boolean {
 	const tool = isBaseEligibleTool(component);
 	if (!tool) return false;
 	return !toolInternals(tool).expanded;
-}
-
-function isThoughtCollapsed(
-	component: Component,
-	options: CompactGroupOptions,
-): boolean {
-	return component instanceof AssistantMessageComponent && options.isThoughtOnlyCollapsed(component);
 }
 
 interface CandidateRun {
@@ -265,39 +259,22 @@ export function computeCompactGroups(
 	}
 	flushRun();
 
-	// Single forward O(N) pass to compute needsLeadSpacer and tight-thought roles.
-	let lastVisible: Component | undefined;
-	for (let i = 0; i < children.length; i++) {
-		const child = children[i];
+	// Only consecutive tool rows (including group summaries) share a tight boundary.
+	let previousIsTool = false;
+	for (const child of children) {
 		if (options.isEmptyAssistant(child)) continue;
 		const group = memberToGroup.get(child);
 		if (group) {
-			const isLeader = child === group.members[0];
-			if (isLeader) {
-				let needsLeadSpacer = true;
-				if (lastVisible) {
-					if (memberToGroup.has(lastVisible)) {
-						needsLeadSpacer = false;
-					} else if (lastVisible instanceof ToolExecutionComponent && !options.isFailedTool(lastVisible)) {
-						needsLeadSpacer = false;
-					} else if (isThoughtCollapsed(lastVisible, options)) {
-						needsLeadSpacer = false;
-					}
-				}
-				roles.set(child, { kind: "leader", group, needsLeadSpacer });
-				lastVisible = child;
+			if (child === group.members[0]) {
+				roles.set(child, { kind: "leader", group, needsLeadSpacer: !previousIsTool });
 			} else {
-				roles.set(child, { kind: "follower", group });
-				if (group.expanded) lastVisible = child;
+				const needsLeadSpacer = !previousIsTool || child instanceof AssistantMessageComponent;
+				roles.set(child, { kind: "follower", group, needsLeadSpacer });
 			}
-			continue;
+			previousIsTool = !group.expanded || child instanceof ToolExecutionComponent;
+		} else {
+			previousIsTool = child instanceof ToolExecutionComponent && !options.isFailedTool(child);
 		}
-		if (isThoughtCollapsed(child, options) && lastVisible) {
-			if (memberToGroup.has(lastVisible) || (lastVisible instanceof ToolExecutionComponent && !options.isFailedTool(lastVisible))) {
-				roles.set(child, { kind: "tight-thought" });
-			}
-		}
-		lastVisible = child;
 	}
 
 	return { roles, groups };
@@ -750,15 +727,15 @@ export class CompactGroupTracker {
 			return collapsedRows;
 		}
 		const lines = origLines ?? [];
-		const hadSpacer = lines.length > 0 && lines[0] === "";
-		const ownBody = hadSpacer ? lines.slice(1) : lines;
+		const stripSpacer = component instanceof ToolExecutionComponent && lines[0] === "";
+		const ownBody = stripSpacer ? lines.slice(1) : lines;
 		const expandedRows: readonly string[] = needsLeadSpacer
 			? ["", summaryLine, ...ownBody]
 			: [summaryLine, ...ownBody];
 		this.rowCaches.set(component, {
 			width, expanded: true, needsLeadSpacer, themeName, colorMode, themeColors,
 			group, summaryLine, collapsedRows: [], expandedOrigLines: lines,
-			expandedHadSpacer: hadSpacer, expandedRows,
+			expandedHadSpacer: stripSpacer, expandedRows,
 		});
 		return expandedRows;
 	}

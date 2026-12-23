@@ -753,7 +753,6 @@ export class ThinkingTranscript {
 			} else if (child instanceof ToolExecutionComponent) {
 				this.mounted.set(child, decorateToolSpacing(
 					child, this.chat, () => this.compact().enabled,
-					prev => this.isThoughtOnlyCollapsed(prev),
 					prev => this.isEmptyAssistantComponent(prev),
 					() => this.isCompactGroupingActive(),
 					this.groupTracker,
@@ -761,8 +760,7 @@ export class ThinkingTranscript {
 			} else if (child instanceof Text) {
 				this.mounted.set(child, alignNotice(child, () => this.tui.mode === "fullscreen", () => this.pi.getSettings().outputPad ?? 1));
 			} else if (isPluginRecord(child)) {
-				const restore = alignPluginRecord(child, () => this.tui.mode === "fullscreen", () => this.compact().enabled);
-				if (restore) this.mounted.set(child, restore);
+				this.mounted.set(child, alignPluginRecord(child, () => this.tui.mode === "fullscreen"));
 			}
 		}
 		if (childrenChanged) this.groupTracker.markDirty();
@@ -850,6 +848,11 @@ export class ThinkingTranscript {
 					regions.set(block, region);
 				}
 				framed.set(region, block);
+				// Pi separates blocks after thinking, but not when thinking follows text.
+				if (content.children[nativeSlot + inserted - 1] instanceof Markdown) {
+					content.children.splice(nativeSlot + inserted, 0, new Spacer(1));
+					inserted++;
+				}
 				content.children[nativeSlot + inserted] = region;
 			}
 			if (renderedBlocks.length) {
@@ -857,18 +860,13 @@ export class ThinkingTranscript {
 			} else {
 				this.assistantThinking.delete(component);
 			}
-			if (framed.size) {
+			if (fullscreen && framed.size) {
 				for (const [i, child] of content.children.entries()) {
 					if (!(child instanceof Spacer)) continue;
 					const above = framed.get(content.children[i - 1]);
-					const belowChild = content.children[i + 1];
-					const below = framed.get(belowChild);
+					const below = framed.get(content.children[i + 1]);
 					if (above || below) content.children[i] = {
-						render: width => {
-							if (fullscreen && (above?.showSelection(width) || below?.showSelection(width))) return [];
-							if (this.compact().enabled && above && !above.isExpanded && belowChild instanceof Markdown) return [];
-							return child.render(width);
-						},
+						render: width => above?.showSelection(width) || below?.showSelection(width) ? [] : child.render(width),
 						invalidate() {},
 					};
 				}
@@ -894,76 +892,26 @@ export class ThinkingTranscript {
 		const changePad = (value: number) => { pad = value; setPad.call(component, value); };
 		const originalRender = component.render;
 		const originalHandleMouse = component.handleMouse;
-		let strippedLead = false;
-		let lastOrigHeight = 0;
 		const renderAssistant: Component["render"] = width => {
-			if (!this.isCompactGroupingActive() || !this.chat) {
-				strippedLead = false;
-				return originalRender.call(component, width);
-			}
-			const role = this.groupTracker.getRole(this.chat, component);
-			if (!role) {
-				strippedLead = false;
-				return originalRender.call(component, width);
-			}
-			if (role.kind === "follower") {
-				if (!role.group.expanded) {
-					strippedLead = false;
-					return EMPTY_LINES;
-				}
-				const raw = originalRender.call(component, width);
-				lastOrigHeight = raw.length;
-				if (raw.length > 0 && raw[0] === "") {
-					strippedLead = true;
-					return raw.slice(1);
-				}
-				strippedLead = false;
-				return raw;
-			}
-			if (role.kind === "leader") {
-				if (!role.group.expanded) {
-					strippedLead = false;
-					return this.groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width);
-				}
-				const raw = originalRender.call(component, width);
-				lastOrigHeight = raw.length;
-				strippedLead = false;
-				return this.groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width, raw);
-			}
-			// "tight-thought": standalone collapsed Thought-only after a non-failed tool/group.
-			const raw = originalRender.call(component, width);
-			lastOrigHeight = raw.length;
-			if (raw.length > 0 && raw[0] === "") {
-				strippedLead = true;
-				return raw.slice(1);
-			}
-			strippedLead = false;
-			return raw;
+			const role = this.isCompactGroupingActive() && this.chat ? this.groupTracker.getRole(this.chat, component) : undefined;
+			if (!role) return originalRender.call(component, width);
+			if (role.kind === "follower") return role.group.expanded ? originalRender.call(component, width) : EMPTY_LINES;
+			const raw = role.group.expanded ? originalRender.call(component, width) : undefined;
+			return this.groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width, raw);
 		};
 		const handleMouseAssistant: typeof component.handleMouse = event => {
 			if (this.isCompactGroupingActive() && this.chat) {
 				const role = this.groupTracker.getRole(this.chat, component);
-				if (role?.kind === "follower") {
-					if (!role.group.expanded) return undefined;
-					if (strippedLead) {
-						return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
-					}
-					return originalHandleMouse.call(component, event);
-				}
+				if (role?.kind === "follower" && !role.group.expanded) return undefined;
 				if (role?.kind === "leader") {
 					const headerY = role.needsLeadSpacer ? 1 : 0;
 					if (event.type === "click" && event.button === "left" && event.y === headerY) {
 						this.groupTracker.setGroupExpanded(role.group, !role.group.expanded);
 						return handledMouse(component, event);
 					}
-					if (!role.group.expanded) return undefined;
-					if (event.y <= headerY) return undefined;
-					const hadSpacer = this.groupTracker.getExpandedLeaderSpacerInfo(component);
-					const origY = event.y - (headerY + 1) + (hadSpacer ? 1 : 0);
-					return originalHandleMouse.call(component, { ...event, y: origY, height: lastOrigHeight || event.height });
-				}
-				if (strippedLead) {
-					return originalHandleMouse.call(component, { ...event, y: event.y + 1, height: lastOrigHeight || event.height + 1 });
+					if (!role.group.expanded || event.y <= headerY) return undefined;
+					const offset = headerY + 1;
+					return originalHandleMouse.call(component, { ...event, y: event.y - offset, height: event.height - offset });
 				}
 			}
 			return originalHandleMouse.call(component, event);
@@ -1077,7 +1025,6 @@ function decorateToolSpacing(
 	component: ToolExecutionComponent,
 	chat: Container,
 	compact: () => boolean,
-	isThoughtOnlyCollapsed: (prev: Component) => boolean,
 	isEmptyAssistantFn: (prev: Component) => boolean,
 	groupingActive: () => boolean,
 	groupTracker: CompactGroupTracker,
@@ -1105,7 +1052,7 @@ function decorateToolSpacing(
 				}
 				const raw = originalRender.call(component, width);
 				lastOrigHeight = raw.length;
-				if (!raw.length || raw[0] !== "") {
+				if (role.needsLeadSpacer || raw[0] !== "") {
 					strippedLead = false;
 					return raw;
 				}
@@ -1132,9 +1079,7 @@ function decorateToolSpacing(
 		let idx = chat.children.indexOf(component) - 1;
 		while (idx >= 0 && isEmptyAssistantFn(chat.children[idx])) idx--;
 		const prev = idx >= 0 ? chat.children[idx] : undefined;
-		const tighten = (prev instanceof ToolExecutionComponent && !isFailedTool(prev)) ||
-			(prev !== undefined && isThoughtOnlyCollapsed(prev));
-		if (!tighten) {
+		if (!(prev instanceof ToolExecutionComponent) || isFailedTool(prev)) {
 			strippedLead = false;
 			return raw;
 		}

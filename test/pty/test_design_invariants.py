@@ -220,11 +220,13 @@ def verify_live_pty_invariants(pi_bin: str):
         assert_cells(cmd_cells[4:18], fg=dark["muted"], label="compact group label")
         r_worked = cp.term.find_row("· Worked for")
         r_finished = cp.term.find_row("PTY fixture finished")
-        assert r_worked == r_finished + 1, f"Expected Worked for docked below answer in compact mode ({r_finished} -> {r_worked})"
+        assert r_worked == r_finished + 2 and not cp.term.lines()[r_worked - 1].strip(), cp.term.text()
 
         # Error turn stays expanded on bold ┃ rail with no blank ┃ separators
         cp.send(b"PTY exercise edit and error\r")
         cp.wait("compact error turn", lambda t: "Heading One" in t.text() and "Command exited with code 2" in t.text() and "Worked for" in t.text())
+        r_next = cp.term.find_row("PTY exercise edit and error")
+        assert r_next == cp.term.find_row("· Worked for") + 2 and not cp.term.lines()[r_next - 1].strip(), cp.term.text()
         r_err, c_err, err_cells = cp.term.find_span("┃ ✗ Ran Fail fixture command")
         assert c_err == 2, f"Compact error rail expected at col 2, got {c_err}"
         assert_cells(err_cells[0:1], fg=dark["error"], label="compact error rail ┃")

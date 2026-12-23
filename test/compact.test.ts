@@ -434,7 +434,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 	}
 });
 
-test("compact mode tightens collapsed thinking spacer, work-duration entry, and user prompt preview", () => {
+test("compact mode shortens the prompt preview but keeps spacing around Thought and Worked for", () => {
 	const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 	const prevTheme = (globalThis as Record<symbol, unknown>)[THEME_KEY];
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
@@ -460,7 +460,7 @@ test("compact mode tightens collapsed thinking spacer, work-duration entry, and 
 		};
 		const assistant = new AssistantMessageComponent(undefined, false, mdTheme, "Thought", 1, []);
 		chat.addChild(assistant);
-		// 3. Work duration entry strips leading Spacer in compact mode (Pi mounts custom entries as Containers)
+		// Pi provides the leading spacer on custom entries and before the next prompt.
 		const workEntry = Object.assign(new Container(), {
 			entry: { type: "custom", id: "w1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", customType: "pi-slate-ui:work-duration", data: { ms: 42, aborted: false } },
 			hasContent: () => true,
@@ -469,6 +469,8 @@ test("compact mode tightens collapsed thinking spacer, work-duration entry, and 
 		workEntry.addChild(new Spacer(1));
 		workEntry.addChild(new Text("· Worked for 42ms", 0, 0));
 		chat.addChild(workEntry);
+		chat.addChild(new Spacer(1));
+		chat.addChild(new UserMessageComponent("Next prompt", mdTheme, 1));
 
 		transcript.prepare(undefined);
 		assistant.updateContent(msg, false);
@@ -477,25 +479,18 @@ test("compact mode tightens collapsed thinking spacer, work-duration entry, and 
 		assert.equal(compactUserRows.length, 2);
 		assert.match(compactUserRows[1], /…/);
 
-		const compactAssistantRows = plain(assistant.render(80));
-		// [leading blank, ◇ Thought, Answer line] — no blank row between ◇ Thought and Answer line
-		const thoughtIdx = compactAssistantRows.findIndex((l) => l.includes("◇ Thought"));
-		const answerIdx = compactAssistantRows.findIndex((l) => l.includes("Answer line"));
-		assert.ok(thoughtIdx >= 0 && answerIdx === thoughtIdx + 1, `expected tight thought->answer, got ${JSON.stringify(compactAssistantRows)}`);
-
-		const compactWorkRows = plain(workEntry.render(80));
-		assert.equal(compactWorkRows.length, 1);
-		assert.match(compactWorkRows[0], /Worked for 42ms/);
-
-		// Turn compact off -> default 3-line prompt preview, spacer between thought & answer, spacer before work entry
+		const assertSpacing = () => {
+			const rows = plain(chat.render(80)).slice(user.render(80).length);
+			assert.deepEqual(rows.slice(0, -1).map(row => row.trim()), [
+				"", "◇ Thought", "", "Answer line", "", "· Worked for 42ms", "",
+			]);
+			assert.match(rows.at(-1)!, /Next prompt/);
+		};
+		assertSpacing();
 		cfg = { enabled: false, streamingPreview: true };
 		transcript.invalidateAll();
 		assert.equal(plain(user.render(80)).length, 3);
-		const defaultAssistantRows = plain(assistant.render(80));
-		const dThought = defaultAssistantRows.findIndex((l) => l.includes("◇ Thought"));
-		const dAnswer = defaultAssistantRows.findIndex((l) => l.includes("Answer line"));
-		assert.ok(dThought >= 0 && dAnswer === dThought + 2, `expected spacer in default mode, got ${JSON.stringify(defaultAssistantRows)}`);
-		assert.equal(plain(workEntry.render(80)).length, 2);
+		assertSpacing();
 
 		transcript.dispose();
 	} finally {
@@ -616,7 +611,30 @@ test("compact semantic-phase grouping aggregates explore, mutate diffs, exec dur
 	});
 });
 
-test("compact Thought folding merges leading and bridged thoughts, breaks on expand, and tightens standalone thought", () => {
+test("visible thoughts keep a blank row between text and a single tool in both TUI modes", () => {
+	withSlateTheme(() => {
+		for (const mode of ["fullscreen", "regular"] as const) {
+			const chat = new Container();
+			const tui = makeTui(chat, mode);
+			const cfg = () => ({ enabled: true, streamingPreview: true });
+			const transcript = makeTranscript(tui, cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			const thought = { type: "thinking" as const, thinking: "plan" };
+			const message = makeAssistantMessage([text("Start"), thought, text("Continue")]);
+			chat.addChild(new AssistantMessageComponent(message, false, mdTheme, "Thought", 1, []));
+			chat.addChild(new AssistantMessageComponent(makeAssistantMessage([thought]), false, mdTheme, "Thought", 1, []));
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
+			transcript.prepare(undefined);
+
+			const rows = plain(chat.render(80)).map(row => row.trim());
+			assert.deepEqual(rows.slice(0, -1), ["", "Start", "", "◇ Thought", "", "Continue", "", "◇ Thought", ""]);
+			assert.match(rows.at(-1)!, /Read a\.ts/);
+			transcript.dispose();
+		}
+	});
+});
+
+test("compact groups fold thoughts and preserve spacing around visible thoughts", () => {
 	withSlateTheme(() => {
 		const chat = new Container();
 		const tui = makeTui(chat);
@@ -658,10 +676,13 @@ test("compact Thought folding merges leading and bridged thoughts, breaks on exp
 		assert.equal(thBridge.render(100), EMPTY_LINES);
 		assert.equal(r2.render(100), EMPTY_LINES);
 		assert.match(collapsedLines.find((l) => l.includes("Read 2 files")) ?? "", /│ ✓ Read 2 files · a\.ts, b\.ts/);
-		// Standalone Thought right after non-failed edit strips leading blank spacer
+		// The edit, standalone thought and answer are separated by one blank row each.
 		const editIdx = collapsedLines.findIndex((l) => l.includes("Edit c.ts"));
 		const thoughtIdx = collapsedLines.findIndex((l) => l.includes("◇ Thought"));
-		assert.equal(thoughtIdx, editIdx + 1, `standalone thought should hug edit row:\n${collapsedLines.join("\n")}`);
+		assert.equal(thoughtIdx, editIdx + 2);
+		assert.equal(collapsedLines[thoughtIdx - 1], "");
+		assert.equal(collapsedLines[thoughtIdx + 1], "");
+		assert.match(collapsedLines[thoughtIdx + 2], /Done\./);
 
 		// Clicking collapsed Thought leader expands group showing header + leading Thought + reads + bridge Thought
 		const leaderRendered = plain(thLead.render(100));
@@ -670,19 +691,26 @@ test("compact Thought folding merges leading and bridged thoughts, breaks on exp
 		assert.equal(hit?.handled, true);
 		const expandedLines = plain(chat.render(100));
 		assert.ok(expandedLines.some((l) => l.includes("▾ Read 2 files")));
-		assert.equal(expandedLines.filter((l) => l.includes("◇ Thought")).length, 3);
+		const thoughts = expandedLines.flatMap((line, i) => line.includes("◇ Thought") ? [i] : []);
+		assert.equal(thoughts.length, 3);
+		for (const i of thoughts) {
+			assert.equal(expandedLines[i - 1], "");
+			assert.equal(expandedLines[i + 1], "");
+			assert.ok(expandedLines[i - 2] && expandedLines[i + 2]);
+		}
 
-		// Clicking member #0 (leading Thought itself) inside expanded group expands its reasoning and breaks it out
-		const thoughtMemberY = leaderHeaderY + 1;
+		// Click the leading Thought below the group header and spacer.
+		const thoughtMemberY = thoughts[0];
 		const hitThought = thLead.handleMouse(makeMouseClick(6, thoughtMemberY, 100, plain(thLead.render(100)).length));
 		assert.equal(hitThought?.handled, true);
 		const afterThoughtExpand = plain(chat.render(100));
 		assert.ok(afterThoughtExpand.some((l) => l.includes("Leading plan")));
 
-		// Clicking standalone tightened Thought at y=0 toggles its expansion via y+1 mapping
+		// Only the label, not the leading spacer, toggles the standalone thought.
 		const standaloneBefore = plain(thStandalone.render(100));
-		assert.equal(standaloneBefore.length, 1);
-		const hitStandalone = thStandalone.handleMouse(makeMouseClick(6, 0, 100, 1));
+		assert.equal(standaloneBefore.length, 2);
+		assert.equal(thStandalone.handleMouse(makeMouseClick(6, 0, 100, 2)), undefined);
+		const hitStandalone = thStandalone.handleMouse(makeMouseClick(6, 1, 100, 2));
 		assert.equal(hitStandalone?.handled, true);
 		assert.ok(plain(thStandalone.render(100)).some((l) => l.includes("After edit")));
 		transcript.dispose();
@@ -1113,7 +1141,7 @@ test("compact expanded group keeps header when expanding first member tool or me
 		assert.match(plain(lines)[1], /│ ▾ Read 2 files/);
 
 		// Expand bridged Thought
-		const bridgeRow = plain(lines).findIndex((l, idx) => idx > 2 && l.includes("◇ Thought"));
+		const bridgeRow = plain(lines).findLastIndex(l => l.includes("◇ Thought"));
 		chat.handleMouse(makeMouseClick(6, bridgeRow, 100, lines.length));
 		lines = chat.render(100);
 		assert.ok(plain(lines).some((l) => l.includes("▾ Read 2 files")), `header lost after expanding bridged thought:\n${plain(lines).join("\n")}`);
