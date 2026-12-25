@@ -2205,6 +2205,10 @@ test("compact keeps Code Mode script aborts and retry cancellations ungrouped wh
 	});
 });
 
+const codeModeHeader = "Script completed\nWall time 0.5 seconds\nOutput:\n";
+const codeModeWarning = "Warning: truncated output (original token count: 9000)\nTotal output lines: 500\n\n";
+const codeModeTruncation = (error: string) => `${codeModeWarning}head…5000 tokens truncated…tail\n\n[Could not save the full output: ${error}]`;
+
 test("compact keeps truncated bash/powershell timeouts and unsaved codemode truncation visible", () => {
 	const breakCases: Array<{ label: string; name: string; args: Record<string, unknown>; content: string[]; isError: boolean; expected: RegExp }> = [
 		{
@@ -2243,12 +2247,25 @@ test("compact keeps truncated bash/powershell timeouts and unsaved codemode trun
 			label: "codemode unsaved truncation without details.fullOutputPath",
 			name: "codemode",
 			args: { code: "return 'x'.repeat(100000)" },
-			content: [
-				"Script completed\nWall time 0.5 seconds\nOutput:\n",
-				"Warning: truncated output (original token count: 9000)\nTotal output lines: 500\n\nhead…5000 tokens truncated…tail\n\n[Could not save the full output: ENOSPC]",
-			],
+			content: [codeModeHeader, codeModeTruncation("ENOSPC")],
 			isError: false,
 			expected: /Could not save full output · ENOSPC[\s\S]*Output truncated by tool/,
+		},
+		{
+			label: "bash timeout with brackets in the saved path",
+			name: "bash",
+			args: { command: "seq 1 2100; sleep 5" },
+			content: ["tail\n\n[Showing lines 101-2100 of 2100. Full output: /tmp/[build]/output.log]\n\nCommand timed out after 1 seconds"],
+			isError: true,
+			expected: /Full output: \/tmp\/\[build\]\/output\.log/,
+		},
+		{
+			label: "powershell timeout with brackets in the save error",
+			name: "powershell",
+			args: { command: "long-line" },
+			content: ["tail\n\n[Showing last 50KB of line 1 (line is 120KB). Could not save the full output: [ENOSPC] disk full]\n\nCommand timed out after 5 seconds"],
+			isError: true,
+			expected: /Could not save the full output: \[ENOSPC\] disk full/,
 		},
 	];
 
@@ -2302,3 +2319,52 @@ test("compact keeps truncated bash/powershell timeouts and unsaved codemode trun
 		});
 	}
 });
+
+test("compact updates grouping when a Code Mode result reports a bracketed save error", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const script = makeCompactTool("codemode", { code: "return log" }, cfg, tui);
+		chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
+		chat.addChild(script);
+		transcript.prepare(undefined);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+
+		const output = codeModeTruncation("[ENOSPC] disk full");
+		script.updateResult({ content: [text(codeModeHeader), text(output)], details: {}, isError: false }, false);
+		const out = plain(chat.render(100)).join("\n");
+		assert.match(out, /Read a\.ts/);
+		assert.match(out, /Could not save full output · \[ENOSPC\] disk full[\s\S]*Output truncated by tool/);
+		assert.doesNotMatch(out, /2 tool calls/);
+		transcript.dispose();
+	});
+});
+
+for (const { label, output } of [
+	{ label: "a previous log", output: `Previous run:\n${codeModeTruncation("ENOSPC")}` },
+	{ label: "a warning without a token marker", output: `${codeModeWarning}ordinary text\n\n[Could not save the full output: ENOSPC]` },
+]) {
+	test(`compact folds successful Code Mode returning ${label}`, () => {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg = () => parseCompactConfig(true);
+			const script = makeCompactTool("codemode", { code: "return log" }, cfg, tui);
+			script.updateResult({ content: [text(codeModeHeader), text(output)], details: {}, isError: false }, false);
+			const standalone = plain(script.render(100)).join("\n");
+			assert.match(standalone, /Code Mode/);
+			assert.doesNotMatch(standalone, /Could not save|ENOSPC|Output truncated by tool/);
+
+			const transcript = makeTranscript(tui, cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
+			chat.addChild(script);
+			transcript.prepare(undefined);
+			assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+			transcript.dispose();
+		});
+	});
+}

@@ -1994,21 +1994,26 @@ export function countDiffChanges(diff: string): { added: number; removed: number
 	return { added, removed };
 }
 
-const CODEMODE_UNSAVED_TRUNCATION =
-	/\nWarning: truncated output \(original token count: \d+\)\nTotal output lines: \d+\n\n[\s\S]*\n\n\[Could not save the full output: ([^\r\n\]]+)\]$/;
+const CODEMODE_TRUNCATION_HEADER =
+	/^Warning: truncated output \(original token count: \d+\)\r?\nTotal output lines: \d+\r?\n\r?\n/;
+const CODEMODE_SAVE_ERROR = /\r?\n\r?\n\[Could not save the full output: ([^\r\n]+)\](?:\r?\n)?$/;
+
+function textBlockValue(item: unknown): string {
+	const block = fields(item);
+	return block.type === "text" ? string(block.text) : "";
+}
 
 export function codemodeUnsavedTruncationError(content: unknown): string {
 	if (!Array.isArray(content)) return "";
-	const parts: string[] = [];
-	for (const item of content) {
-		if (item && typeof item === "object" && (item as { type?: unknown }).type === "text") {
-			const text = string((item as { text?: unknown }).text);
-			if (text) parts.push(text);
-		}
-	}
-	const trimmed = parts.join("\n").replace(/\r\n/g, "\n").trim();
-	if (!trimmed || (!trimmed.startsWith("Script completed\n") && !trimmed.startsWith("Script failed\n"))) return "";
-	return CODEMODE_UNSAVED_TRUNCATION.exec(trimmed)?.[1] ?? "";
+	// Pi emits the header separately. Also accept a single combined block on replay.
+	const first = textBlockValue(content[0]);
+	const header = CODEMODE_HEADER.exec(first);
+	if (!header) return "";
+	const output = first.length === header[0].length ? textBlockValue(content[1]) : first.slice(header[0].length);
+	// Check the prefix before scanning any historical output during regrouping.
+	if (!CODEMODE_TRUNCATION_HEADER.test(output)) return "";
+	const footer = CODEMODE_SAVE_ERROR.exec(output);
+	return footer && /…\d+ tokens truncated…/.test(output.slice(0, footer.index)) ? footer[1] : "";
 }
 
 function summarizeCodemodeCalls(calls: unknown): { total: number; errors: number } | undefined {

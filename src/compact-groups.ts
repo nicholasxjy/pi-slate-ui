@@ -72,11 +72,11 @@ function rawToolPath(tool: ToolExecutionComponent, defaultDot = false): string {
 	return raw || (defaultDot ? "." : "");
 }
 
-const ABORTED_LAST_LINE = /^(?:Command aborted(?:\b|$)|Operation aborted|Aborted after \d+ retry attempts?)$/;
+const ABORTED_LAST_LINE = /^(?:Command aborted|Operation aborted|Aborted after \d+ retry attempts?)$/;
 const CODEMODE_SCRIPT_ABORTED =
 	/(?:^|\n)Script error:\nScript aborted: [^\r\n]+\n\n(?:The script did not start\.|No tool calls were made\.|Tool calls made before the failure \(they are not undone\): [^\r\n]+)(?:\n+Note: models\.generateImages\(\) returned \d+ images? that the script did not show\.[^\r\n]*)?$/;
 const SHELL_TRUNCATION_TAIL =
-	/(?:^|\n)\[Showing (?:last [^\r\n\]]+ of line \d+ \(line is [^\r\n\]]+\)|lines \d+-\d+ of \d+(?: \([^\r\n\]]+ limit\))?)\. (?:Full output: [^\r\n\]]+|Could not save the full output: [^\r\n\]]+)\]\n\n(?:Command timed out after [^\r\n]+|Command terminated without an exit code)$/;
+	/(?:^|\n)\[Showing (?:last [^\r\n\]]+ of line \d+ \(line is [^\r\n\]]+\)|lines \d+-\d+ of \d+(?: \([^\r\n\]]+ limit\))?)\. (?:Full output|Could not save the full output): [^\r\n]+\]\n\n(?:Command timed out after [^\r\n]+|Command terminated without an exit code)$/;
 
 function toolResultText(result: NonNullable<ToolInternals["result"]>): string {
 	if (!Array.isArray(result.content)) return "";
@@ -90,26 +90,15 @@ function toolResultText(result: NonNullable<ToolInternals["result"]>): string {
 	return parts.join("\n");
 }
 
-function isAbortedToolResult(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
-	const details = asRecord(result.details);
-	if (details.aborted === true || asString(details.status) === "aborted") return true;
+function hasInlineExecutionNotice(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
+	if (toolName === "codemode" && codemodeUnsavedTruncationError(result.content)) return true;
 	if (!result.isError) return false;
 	const trimmed = toolResultText(result).replace(/\r\n/g, "\n").trim();
 	if (!trimmed) return false;
-	if (toolName === "codemode" && trimmed.startsWith("Script failed\n") && CODEMODE_SCRIPT_ABORTED.test(trimmed)) {
-		return true;
-	}
 	const lastLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1).trim();
-	return ABORTED_LAST_LINE.test(lastLine);
-}
-
-function hasInlineTruncationNotice(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
-	if (toolName === "codemode") return Boolean(codemodeUnsavedTruncationError(result.content));
-	if ((toolName === "bash" || toolName === "powershell") && result.isError) {
-		const trimmed = toolResultText(result).replace(/\r\n/g, "\n").trim();
-		return Boolean(trimmed) && SHELL_TRUNCATION_TAIL.test(trimmed);
-	}
-	return false;
+	if (ABORTED_LAST_LINE.test(lastLine)) return true;
+	if (toolName === "codemode") return trimmed.startsWith("Script failed\n") && CODEMODE_SCRIPT_ABORTED.test(trimmed);
+	return (toolName === "bash" || toolName === "powershell") && SHELL_TRUNCATION_TAIL.test(trimmed);
 }
 
 function hasCodemodeSubcallError(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
@@ -123,12 +112,12 @@ function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolI
 	const details = asRecord(result.details);
 	if (toolName === "Agent" && details.status && details.status !== "completed") return true;
 	if (toolName === "SubagentWorkflow" && details.taskId) return true;
-	if (hasPluginAlert(details)) return true;
+	if (details.aborted === true || hasPluginAlert(details)) return true;
 	if (Boolean(asRecord(details.truncation).truncated)) return true;
 	if (Boolean(asString(details.fullOutputPath))) return true;
 	if (Boolean(asString(details.fullOutputError))) return true;
 	if (Boolean(asString(details.imageUnsupportedByModel).trim())) return true;
-	if (hasInlineTruncationNotice(toolName, result)) return true;
+	if (hasInlineExecutionNotice(toolName, result)) return true;
 	if (
 		Array.isArray(result.content) &&
 		result.content.some(item => item && typeof item === "object" && (item as { type?: unknown }).type === "image")
@@ -144,7 +133,6 @@ function eligibleTool(component: Component, groupRunning: boolean, options: Comp
 	const toolName = host.toolName ?? "";
 	if (host.hideComponent) return undefined;
 	if (host.result?.isError && !EXEC_TOOLS.has(toolName)) return undefined;
-	if (host.result && isAbortedToolResult(toolName, host.result)) return undefined;
 	if (host.isPartial ? !groupRunning : !host.result) return undefined;
 	if (host.imageComponents?.length) return undefined;
 	if (host.result && hasToolResultWarningOrMedia(toolName, host.result)) return undefined;

@@ -138,6 +138,33 @@ try {
 		msgComp.updateContent(thinkingMsg, true);
 		return msgComp.render(100);
 	});
+
+	chat.clear();
+	compact.streamingPreview = true;
+	const addTool = (name: string, args: Record<string, string>) => {
+		const renderer = resolveToolRenderer(name, () => undefined, () => true, undefined, () => compact);
+		const tool = new ToolExecutionComponent(
+			name, `tc-${chat.children.length}`, args, { outputPad: 1 },
+			{ name, label: name, description: name, parameters: {}, execute: async () => ({ content: [], details: {} }), ...renderer } as never,
+			tui, "/repo",
+		);
+		chat.addChild(tool);
+		return tool;
+	};
+	for (let i = 0; i < 400; i++) {
+		const tool = addTool("codemode", { code: `return ${i}` });
+		tool.updateResult({ content: [
+			{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
+			{ type: "text", text: String(i).padEnd(20_000, "x") },
+		], details: {}, isError: false });
+	}
+	const streaming = addTool("bash", { command: "build" });
+	transcript.prepare(header);
+	if (!chat.render(100).some(row => row.includes("Ran 400 Code Mode scripts"))) throw new Error("Missing compact Code Mode group");
+	measure("Compact regroup on streaming update (400 Code Mode outputs × 20k chars, 100 cols)", 50, index => {
+		streaming.updateResult({ content: [{ type: "text", text: `progress ${index}` }], details: {}, isError: false }, true);
+		return chat.render(100);
+	});
 	transcript.dispose();
 
 	for (const count of [100, 200, 400, 800]) {
