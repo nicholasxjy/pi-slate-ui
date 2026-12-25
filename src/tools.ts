@@ -1994,6 +1994,23 @@ export function countDiffChanges(diff: string): { added: number; removed: number
 	return { added, removed };
 }
 
+const CODEMODE_UNSAVED_TRUNCATION =
+	/\nWarning: truncated output \(original token count: \d+\)\nTotal output lines: \d+\n\n[\s\S]*\n\n\[Could not save the full output: ([^\r\n\]]+)\]$/;
+
+export function codemodeUnsavedTruncationError(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const item of content) {
+		if (item && typeof item === "object" && (item as { type?: unknown }).type === "text") {
+			const text = string((item as { text?: unknown }).text);
+			if (text) parts.push(text);
+		}
+	}
+	const trimmed = parts.join("\n").replace(/\r\n/g, "\n").trim();
+	if (!trimmed || (!trimmed.startsWith("Script completed\n") && !trimmed.startsWith("Script failed\n"))) return "";
+	return CODEMODE_UNSAVED_TRUNCATION.exec(trimmed)?.[1] ?? "";
+}
+
 function summarizeCodemodeCalls(calls: unknown): { total: number; errors: number } | undefined {
 	if (!Array.isArray(calls)) return undefined;
 	let total = 0;
@@ -2763,10 +2780,11 @@ function renderers(
 				const unsupported = singleLine(string(details.imageUnsupportedByModel));
 				if (unsupported) blocks.push(preview(`${unsupported} received an image placeholder`, "warning"));
 				const full = string(details.fullOutputPath);
-				const saveError = string(details.fullOutputError);
+				const inlineSaveError = name === "codemode" ? codemodeUnsavedTruncationError(result.content) : "";
+				const saveError = string(details.fullOutputError) || inlineSaveError;
 				if (full) blocks.push(preview(`Full output · ${full}`, "warning"));
 				if (saveError) blocks.push(preview(`Could not save full output · ${saveError}`, "error", 2));
-				if (fields(details.truncation).truncated) {
+				if (fields(details.truncation).truncated || inlineSaveError) {
 					blocks.push(block("Output truncated by tool", "warning", { rail: "borderMuted" }));
 				}
 				return rows(theme, context, blocks, framed, true, {

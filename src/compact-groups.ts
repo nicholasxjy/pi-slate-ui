@@ -1,8 +1,8 @@
 import { AssistantMessageComponent, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { type Component, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { hasPluginAlert } from "./tool-body.ts";
-import { compactToolLabel, countDiffChanges } from "./tools.ts";
+import { codemodeUnsavedTruncationError, compactToolLabel, countDiffChanges } from "./tools.ts";
 
 export interface ExpandedGroupState {
 	ownedThoughts: Set<AssistantMessageComponent>;
@@ -72,6 +72,53 @@ function rawToolPath(tool: ToolExecutionComponent, defaultDot = false): string {
 	return raw || (defaultDot ? "." : "");
 }
 
+const ABORTED_LAST_LINE = /^(?:Command aborted(?:\b|$)|Operation aborted|Aborted after \d+ retry attempts?)$/;
+const CODEMODE_SCRIPT_ABORTED =
+	/(?:^|\n)Script error:\nScript aborted: [^\r\n]+\n\n(?:The script did not start\.|No tool calls were made\.|Tool calls made before the failure \(they are not undone\): [^\r\n]+)(?:\n+Note: models\.generateImages\(\) returned \d+ images? that the script did not show\.[^\r\n]*)?$/;
+const SHELL_TRUNCATION_TAIL =
+	/(?:^|\n)\[Showing (?:last [^\r\n\]]+ of line \d+ \(line is [^\r\n\]]+\)|lines \d+-\d+ of \d+(?: \([^\r\n\]]+ limit\))?)\. (?:Full output: [^\r\n\]]+|Could not save the full output: [^\r\n\]]+)\]\n\n(?:Command timed out after [^\r\n]+|Command terminated without an exit code)$/;
+
+function toolResultText(result: NonNullable<ToolInternals["result"]>): string {
+	if (!Array.isArray(result.content)) return "";
+	const parts: string[] = [];
+	for (const item of result.content) {
+		if (item && typeof item === "object" && (item as { type?: unknown }).type === "text") {
+			const text = asString((item as { text?: unknown }).text);
+			if (text) parts.push(text);
+		}
+	}
+	return parts.join("\n");
+}
+
+function isAbortedToolResult(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
+	const details = asRecord(result.details);
+	if (details.aborted === true || asString(details.status) === "aborted") return true;
+	if (!result.isError) return false;
+	const trimmed = toolResultText(result).replace(/\r\n/g, "\n").trim();
+	if (!trimmed) return false;
+	if (toolName === "codemode" && trimmed.startsWith("Script failed\n") && CODEMODE_SCRIPT_ABORTED.test(trimmed)) {
+		return true;
+	}
+	const lastLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1).trim();
+	return ABORTED_LAST_LINE.test(lastLine);
+}
+
+function hasInlineTruncationNotice(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
+	if (toolName === "codemode") return Boolean(codemodeUnsavedTruncationError(result.content));
+	if ((toolName === "bash" || toolName === "powershell") && result.isError) {
+		const trimmed = toolResultText(result).replace(/\r\n/g, "\n").trim();
+		return Boolean(trimmed) && SHELL_TRUNCATION_TAIL.test(trimmed);
+	}
+	return false;
+}
+
+function hasCodemodeSubcallError(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
+	if (toolName !== "codemode") return false;
+	const details = asRecord(result.details);
+	return Array.isArray(details.calls) &&
+		details.calls.some(call => call && typeof call === "object" && asString((call as Record<string, unknown>).status) === "error");
+}
+
 function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
 	const details = asRecord(result.details);
 	if (toolName === "Agent" && details.status && details.status !== "completed") return true;
@@ -81,16 +128,10 @@ function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolI
 	if (Boolean(asString(details.fullOutputPath))) return true;
 	if (Boolean(asString(details.fullOutputError))) return true;
 	if (Boolean(asString(details.imageUnsupportedByModel).trim())) return true;
+	if (hasInlineTruncationNotice(toolName, result)) return true;
 	if (
 		Array.isArray(result.content) &&
 		result.content.some(item => item && typeof item === "object" && (item as { type?: unknown }).type === "image")
-	) {
-		return true;
-	}
-	if (
-		toolName === "codemode" &&
-		Array.isArray(details.calls) &&
-		details.calls.some(call => call && typeof call === "object" && asString((call as Record<string, unknown>).status) === "error")
 	) {
 		return true;
 	}
@@ -100,10 +141,13 @@ function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolI
 function eligibleTool(component: Component, groupRunning: boolean, options: CompactGroupOptions): ToolExecutionComponent | undefined {
 	if (!(component instanceof ToolExecutionComponent)) return undefined;
 	const host = toolInternals(component);
-	if (host.hideComponent || host.result?.isError) return undefined;
+	const toolName = host.toolName ?? "";
+	if (host.hideComponent) return undefined;
+	if (host.result?.isError && !EXEC_TOOLS.has(toolName)) return undefined;
+	if (host.result && isAbortedToolResult(toolName, host.result)) return undefined;
 	if (host.isPartial ? !groupRunning : !host.result) return undefined;
 	if (host.imageComponents?.length) return undefined;
-	if (host.result && hasToolResultWarningOrMedia(host.toolName ?? "", host.result)) return undefined;
+	if (host.result && hasToolResultWarningOrMedia(toolName, host.result)) return undefined;
 	if (host.getRenderShell?.() !== "self") return undefined;
 	// Opening a plugin member reveals its native body. Keep the parent header available to close it.
 	if (host.expanded && options.getExpandedState(component)) return component;
@@ -234,13 +278,14 @@ export function computeCompactGroups(
 		if (options.isEmptyAssistant(child)) continue;
 		const group = memberToGroup.get(child);
 		if (group) {
+			const childIsFailed = child instanceof ToolExecutionComponent && options.isFailedTool(child);
 			if (child === group.members[0]) {
 				roles.set(child, { kind: "leader", group, needsLeadSpacer: !previousIsTool });
 			} else {
-				const needsLeadSpacer = !previousIsTool || child instanceof AssistantMessageComponent;
+				const needsLeadSpacer = !previousIsTool || child instanceof AssistantMessageComponent || childIsFailed;
 				roles.set(child, { kind: "follower", group, needsLeadSpacer });
 			}
-			previousIsTool = !group.expanded || child instanceof ToolExecutionComponent;
+			previousIsTool = !group.expanded || (child instanceof ToolExecutionComponent && !childIsFailed);
 		} else {
 			previousIsTool = child instanceof ToolExecutionComponent && !options.isFailedTool(child);
 		}
@@ -259,20 +304,28 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	const running = tools.filter(t => toolInternals(t).isPartial).length;
 	if (running) {
 		const label = count === 1 ? singleToolLabel(tools[0]) : `${calls} · ${running} running`;
-		return { primary: label, running, changes: "", added: 0, removed: 0 };
+		return { primary: label, running, failed: 0, hasHardError: false, changes: "", added: 0, removed: 0 };
 	}
 
 	const changed = new Set<string>();
 	let edits = 0;
 	let added = 0;
 	let removed = 0;
+	let failed = 0;
+	let hasHardError = false;
 	for (const tool of tools) {
 		const host = toolInternals(tool);
-		if (!MUTATE_TOOLS.has(host.toolName ?? "")) continue;
+		const toolName = host.toolName ?? "";
+		if (host.result) {
+			const isHardError = Boolean(host.result.isError);
+			if (isHardError) hasHardError = true;
+			if (isHardError || hasCodemodeSubcallError(toolName, host.result)) failed++;
+		}
+		if (!MUTATE_TOOLS.has(toolName)) continue;
 		edits++;
 		const file = rawToolPath(tool);
 		if (file) changed.add(file);
-		if (host.toolName === "write") {
+		if (toolName === "write") {
 			const content = asString(asRecord(host.args).content);
 			if (content) added += content.replace(/\r?\n$/, "").split(/\r?\n/).length;
 		} else {
@@ -301,7 +354,7 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	else if (allIn(EXPLORE_TOOLS)) primary = `Explored ${count} steps`;
 	else if (allIn(EXEC_TOOLS)) primary = `Ran ${count} ${all("codemode") ? "Code Mode scripts" : "commands"}`;
 	const changes = edits && edits < count ? ` · ${files} changed` : "";
-	return { primary, running, changes, added, removed };
+	return { primary, running, failed, hasHardError, changes, added, removed };
 }
 
 function singleToolLabel(tool: ToolExecutionComponent): string {
@@ -318,13 +371,41 @@ export function formatCompactGroupRow(
 	if (width < 1) return "";
 	const prefix = width >= 12 ? `  ${theme.fg("borderMuted", "│")} ` : "";
 	const room = width - (prefix ? 4 : 0);
-	const { primary, running, changes, added, removed } = summarizeGroup(group.tools);
-	const glyph = expanded ? theme.fg("dim", "▾ ") : running ? theme.fg("accent", "▸ ") : theme.fg("dim", "✓ ");
-	const label = glyph + theme.fg(expanded || running ? "muted" : "dim", primary);
-	const diff = (added ? theme.fg("toolDiffAdded", ` +${added}`) : "") +
+	const { primary, running, failed, hasHardError, changes, added, removed } = summarizeGroup(group.tools);
+	const failColor: ThemeColor = hasHardError ? "error" : "warning";
+	const glyph = expanded
+		? theme.fg("dim", "▾ ")
+		: running
+			? theme.fg("accent", "▸ ")
+			: failed > 0
+				? theme.fg(failColor, "✗ ")
+				: theme.fg("dim", "✓ ");
+	const primaryColor: ThemeColor = expanded || running ? "muted" : "dim";
+	const primaryStyled = theme.fg(primaryColor, primary);
+	const detailStyled = changes ? theme.fg("dim", changes) : "";
+	const diffStyled = (added ? theme.fg("toolDiffAdded", ` +${added}`) : "") +
 		(removed ? theme.fg("toolDiffRemoved", ` -${removed}`) : "");
-	const detail = changes && visibleWidth(label + changes + diff) <= room ? theme.fg("dim", changes) : "";
-	return prefix + truncateToWidth(label + detail + diff, room, "…");
+	const failStyled = failed && !running ? theme.fg("dim", " · ") + theme.fg(failColor, `${failed} failed`) : "";
+	if (failStyled) {
+		const full = glyph + primaryStyled + detailStyled + diffStyled + failStyled;
+		if (visibleWidth(full) <= room) return prefix + full;
+		const noDetail = glyph + primaryStyled + diffStyled + failStyled;
+		if (visibleWidth(noDetail) <= room) return prefix + noDetail;
+		if (diffStyled) {
+			const avail = room - visibleWidth(glyph + diffStyled + failStyled);
+			if (avail >= 2) {
+				return prefix + glyph + theme.fg(primaryColor, truncateToWidth(primary, avail, "…")) + diffStyled + failStyled;
+			}
+		}
+		const avail = room - visibleWidth(glyph + failStyled);
+		if (avail >= 2) {
+			return prefix + glyph + theme.fg(primaryColor, truncateToWidth(primary, avail, "…")) + failStyled;
+		}
+		return prefix + truncateToWidth(glyph + primaryStyled + failStyled, room, "…");
+	}
+	const label = glyph + primaryStyled;
+	const detail = detailStyled && visibleWidth(label + detailStyled + diffStyled) <= room ? detailStyled : "";
+	return prefix + truncateToWidth(label + detail + diffStyled, room, "…");
 }
 
 interface RowCacheEntry {

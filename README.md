@@ -80,11 +80,11 @@ You can also customize individual settings. Each field is optional and the examp
 
 ### Compact mode
 
-Compact mode keeps prompts and replies in view. In fullscreen, consecutive tool and plugin calls share a single dim row, even when the work moves from reading files to editing them and running checks. A row might show `│ ▸ 6 tool calls · 2 running`, then `│ ✓ 6 tool calls · 2 files changed +3 -2`. Each assistant reply starts a new section. Regular mode keeps individual short rows to preserve terminal scrollback.
+Compact mode keeps prompts and replies in view. In fullscreen, consecutive tool and plugin calls share a single dim row, even when the work moves from reading files to editing them and running checks. A row might show `│ ▸ 6 tool calls · 2 running`, then `│ ✓ 6 tool calls · 2 files changed +3 -2`. When grouped commands or Code Mode scripts fail, the summary keeps the count (`│ ✗ Ran 4 commands · 1 failed`) and expands to show full error details. Each assistant reply starts a new section. Regular mode keeps individual short rows to preserve terminal scrollback.
 
 - Click a group to see the steps, then click a step for details. Click the `▾` header to close the group. `Ctrl+O` expands or collapses tool output, plugin records and the elapsed time for completed turns.
 - Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Long fullscreen prompts preview two lines.
-- Multiline plugin text folds to a clickable preview. Interactive controls, failed commands, interruptions, truncation notices and images stay visible.
+- Multiline plugin text folds to a clickable preview. Standalone single failures, non-command failures, interruptions, truncation notices (including saved output paths), interactive controls, and images stay visible.
 
 To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
 

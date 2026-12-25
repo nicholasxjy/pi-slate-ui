@@ -357,7 +357,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 			content: [{ type: "toolCall", id: "read-b.ts", name: "read", arguments: { path: "b.ts" } }],
 		}, false);
 		const t2 = makeTool("read", "b.ts");
-		const tErr = makeTool("bash", "fail", true);
+		const tErr = makeTool("read", "missing.ts", true);
 		const t3 = makeTool("read", "c.ts");
 		chat.addChild(t1);
 		chat.addChild(emptyAssistant);
@@ -703,7 +703,7 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 	});
 });
 
-test("compact defaults to a single live row, splits at a failed call and keeps the answer visible", () => {
+test("compact defaults to a single live row, folds a failed shell call with count and keeps the answer visible", () => {
 	withSlateTheme(() => {
 		const chat = new Container();
 		const tui = makeTui(chat);
@@ -721,9 +721,16 @@ test("compact defaults to a single live row, splits at a failed call and keeps t
 		plugin.updateResult({ content: [text("plugin done")], details: {}, isError: false });
 		assert.equal(rows()[1], "│ ▸ 3 tool calls · 1 running");
 		shell.updateResult({ content: [text("bad option\nCommand exited with code 1")], details: {}, isError: true });
-		const after = rows().join("\n");
-		assert.match(after, /Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
-		assert.doesNotMatch(after, /3 tool calls|plugin done/);
+		assert.deepEqual(rows(), ["", "│ ✗ 3 tool calls · 1 failed", "", "Result ready"]);
+		assert.doesNotMatch(rows().join("\n"), /bad option|plugin done/);
+
+		const rendered = chat.render(80);
+		chat.handleMouse(makeMouseClick(6, 1, 80, rendered.length));
+		const expanded = rows().join("\n");
+		assert.match(expanded, /│ ▾ 3 tool calls · 1 failed[\s\S]*Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
+
+		chat.handleMouse(makeMouseClick(6, 1, 80, chat.render(80).length));
+		assert.deepEqual(rows(), ["", "│ ✗ 3 tool calls · 1 failed", "", "Result ready"]);
 		transcript.dispose();
 	});
 });
@@ -824,8 +831,8 @@ test("opt-in streaming preview stays visible below a settled group and joins it 
 		assert.ok(lines.some((l) => l.includes("Read 3 files")));
 		assert.equal(r3.render(80), EMPTY_LINES);
 
-		// Add failing bash then two more reads -> error breaks group with breathing room
-		const err = makeCompactTool("bash", { command: "exit 2" }, () => cfg, tui, { isError: true, output: "boom\nCommand exited with code 2" });
+		// Add failing non-exec read then two more reads -> error breaks group with breathing room
+		const err = makeCompactTool("read", { path: "missing.ts" }, () => cfg, tui, { isError: true, output: "ENOENT" });
 		const r4 = makeCompactTool("read", { path: "d.ts" }, () => cfg, tui);
 		const r5 = makeCompactTool("read", { path: "e.ts" }, () => cfg, tui);
 		chat.addChild(err);
@@ -1035,7 +1042,7 @@ test("compact explore grouping distinguishes directories and search scopes from 
 	});
 });
 
-test("compact grouping breaks on truncation, fullOutputPath, fullOutputError, codemode subcall errors, imageUnsupportedByModel, and hidden images", () => {
+test("compact grouping breaks on truncation, fullOutputPath, fullOutputError, imageUnsupportedByModel, and hidden images", () => {
 	const cases: Array<{ label: string; name: string; args: Record<string, unknown>; opts: Parameters<typeof makeCompactTool>[4]; expected: RegExp }> = [
 		{
 			label: "truncation.truncated",
@@ -1052,18 +1059,18 @@ test("compact grouping breaks on truncation, fullOutputPath, fullOutputError, co
 			expected: /Full output · \/tmp\/out\.log/,
 		},
 		{
+			label: "failed bash with fullOutputPath",
+			name: "bash",
+			args: { command: "echo big-fail" },
+			opts: { isError: true, output: "boom\nCommand exited with code 1", details: { fullOutputPath: "/tmp/err.log" } },
+			expected: /Full output · \/tmp\/err\.log/,
+		},
+		{
 			label: "fullOutputError",
 			name: "bash",
 			args: { command: "echo fail-save" },
 			opts: { details: { fullOutputError: "disk full" } },
 			expected: /Could not save full output · disk full/,
-		},
-		{
-			label: "codemode subcall error",
-			name: "codemode",
-			args: { code: "return 1" },
-			opts: { details: { calls: [{ name: "read", status: "ok" }, { name: "bash", status: "error" }] } },
-			expected: /1 failed/,
 		},
 		{
 			label: "imageUnsupportedByModel",
@@ -1578,4 +1585,720 @@ test("compact path identity uses raw full paths while sanitizing display output"
 		assert.doesNotMatch(lines, /alpha\.ts|beta\.ts|one\.ts/);
 		transcript.dispose();
 	});
+});
+
+test("compact folds failed commands, codemode scripts, and thoughts with top-level counts and semantic colors", () => {
+	const addThought = (chat: Container, transcript: ThinkingTranscript, body: string) => {
+		const comp = new AssistantMessageComponent(undefined, false, mdTheme, "Thought", 1, []);
+		chat.addChild(comp);
+		transcript.prepare(undefined);
+		const msg = makeAssistantMessage([{ type: "thinking", thinking: body }], "toolUse");
+		transcript.timings.resetMessage();
+		transcript.timings.updateMessage(msg, { type: "thinking_start", contentIndex: 0, partial: msg });
+		transcript.timings.updateMessage(msg, { type: "thinking_end", contentIndex: 0, content: body, partial: msg });
+		comp.updateContent(msg, false);
+		return comp;
+	};
+
+	// Mixed exec + codemode(subcall error) + bash(hard error) + silent thoughts
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+
+		addThought(chat, transcript, "Plan commands");
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Ok step\necho ok" }, () => cfg, tui));
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: Script\nreturn 1" }, () => cfg, tui, {
+			details: { calls: [{ name: "read", status: "ok" }, { name: "bash", status: "error" }, { name: "bash", status: "error" }] },
+		}));
+		addThought(chat, transcript, "Retry");
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Fail step\nexit 2" }, () => cfg, tui, {
+			isError: true, output: "boom\nCommand exited with code 2",
+		}));
+		transcript.prepare(undefined);
+
+		const rendered = chat.render(100);
+		assert.deepEqual(plain(rendered), ["", "  │ ✗ Ran 3 commands · 2 failed"]);
+		assert.ok(rendered[1].includes(theme.fg("borderMuted", "│")), rendered[1]);
+		assert.ok(rendered[1].includes(theme.fg("error", "✗ ")), rendered[1]);
+		assert.ok(rendered[1].includes(theme.fg("error", "2 failed")), rendered[1]);
+		transcript.dispose();
+	});
+
+	// Pure codemode with subcall errors only -> warning color, soft │ rail
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: One\nreturn 1" }, () => cfg, tui, {
+			details: { calls: [{ name: "read", status: "ok" }] },
+		}));
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: Two\nreturn 2" }, () => cfg, tui, {
+			details: { calls: [{ name: "read", status: "ok" }, { name: "bash", status: "error" }] },
+		}));
+		transcript.prepare(undefined);
+
+		const rendered = chat.render(100);
+		assert.deepEqual(plain(rendered), ["", "  │ ✗ Ran 2 Code Mode scripts · 1 failed"]);
+		assert.ok(rendered[1].includes(theme.fg("borderMuted", "│")), rendered[1]);
+		assert.ok(rendered[1].includes(theme.fg("warning", "✗ ")), rendered[1]);
+		assert.ok(rendered[1].includes(theme.fg("warning", "1 failed")), rendered[1]);
+		assert.ok(!rendered[1].includes(theme.fg("error", "1 failed")), rendered[1]);
+		transcript.dispose();
+	});
+
+	// Pure codemode with hard error + subcall error -> 2 failed in error color
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: Hard fail\nthrow 1" }, () => cfg, tui, {
+			isError: true, output: "ReferenceError: x",
+		}));
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: Sub fail\nreturn 2" }, () => cfg, tui, {
+			details: { calls: [{ name: "bash", status: "error" }] },
+		}));
+		transcript.prepare(undefined);
+
+		const rendered = chat.render(100);
+		assert.deepEqual(plain(rendered), ["", "  │ ✗ Ran 2 Code Mode scripts · 2 failed"]);
+		assert.ok(rendered[1].includes(theme.fg("error", "2 failed")), rendered[1]);
+		transcript.dispose();
+	});
+
+	// Single thought + single failed bash folds cleanly
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		addThought(chat, transcript, "Try command");
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Run tests\nnpm test" }, () => cfg, tui, {
+			isError: true, output: "fail\nCommand exited with code 1",
+		}));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ Ran Run tests · 1 failed"]);
+		transcript.dispose();
+	});
+
+	// Standalone single failed bash stays ungrouped and expanded on ┃ ✗
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Solo fail\nexit 3" }, () => cfg, tui, {
+			isError: true, output: "solo-err\nCommand exited with code 3",
+		}));
+		transcript.prepare(undefined);
+
+		const textOut = plain(chat.render(100)).join("\n");
+		assert.match(textOut, /┃ ✗ Ran Solo fail/);
+		assert.match(textOut, /solo-err/);
+		assert.doesNotMatch(textOut, /1 failed/);
+		transcript.dispose();
+	});
+
+	// Non-exec failed tool (edit / Agent error) still breaks grouping
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Prep\necho ok" }, () => cfg, tui));
+		chat.addChild(makeCompactTool("edit", { path: "missing.ts" }, () => cfg, tui, { isError: true, output: "ENOENT" }));
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: After\necho ok" }, () => cfg, tui));
+		transcript.prepare(undefined);
+
+		const textOut = plain(chat.render(100)).join("\n");
+		assert.match(textOut, /│ ✓ Ran Prep[\s\S]*┃ ✗ Edit missing\.ts[\s\S]*│ ✓ Ran After/);
+		assert.doesNotMatch(textOut, /failed/);
+		transcript.dispose();
+	});
+});
+
+test("compact expanded failed group keeps breathing room, exact click offsets, and sticky-prompt offsets", () => {
+	// Failed bash in the middle of [edit, bash(fail), read]
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		const longErr = "first diagnostic\n" + "line\n".repeat(20) + "last diagnostic\nCommand exited with code 2";
+		const m1 = makeCompactTool("edit", { path: "a.ts" }, () => cfg, tui, { details: { diff: "+x\n" } });
+		const failBash = makeCompactTool("bash", { command: "# Summary: Check\nnpm test" }, () => cfg, tui, {
+			isError: true, output: longErr,
+		});
+		const r1 = makeCompactTool("read", { path: "b.ts" }, () => cfg, tui);
+		for (const c of [m1, failBash, r1]) chat.addChild(c);
+		transcript.prepare(undefined);
+
+		let lines = plain(chat.render(100));
+		assert.deepEqual(lines, ["", "  │ ✗ 3 tool calls · 1 file changed +1 · 1 failed"]);
+
+		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
+		lines = plain(chat.render(100));
+		assert.match(lines[1], /│ ▾ 3 tool calls · 1 file changed \+1 · 1 failed/);
+		const failRow = lines.findIndex(l => l.includes("┃ ✗ Ran Check"));
+		const readRow = lines.findIndex(l => l.includes("│ ✓ Read b.ts"));
+		assert.ok(failRow > 2 && lines[failRow - 1] === "", lines.join("\n"));
+		assert.ok(readRow > failRow && lines[readRow - 1] === "", lines.join("\n"));
+
+		// Click failed member to expand full output while keeping ▾ header
+		chat.handleMouse(makeMouseClick(6, failRow, 100, lines.length));
+		lines = plain(chat.render(100));
+		assert.match(lines.join("\n"), /│ ▾ 3 tool calls/);
+		assert.equal((failBash as unknown as { expanded: boolean }).expanded, true);
+		assert.ok(lines.some(l => l.includes("first diagnostic")) && lines.some(l => l.includes("last diagnostic")));
+
+		// Click ▾ header collapses everything and resets expanded flag
+		const hdrRow = lines.findIndex(l => l.includes("│ ▾ 3 tool calls"));
+		chat.handleMouse(makeMouseClick(6, hdrRow, 100, lines.length));
+		lines = plain(chat.render(100));
+		assert.deepEqual(lines, ["", "  │ ✗ 3 tool calls · 1 file changed +1 · 1 failed"]);
+		assert.equal((failBash as unknown as { expanded: boolean }).expanded, false);
+		assert.equal(failBash.render(100), EMPTY_LINES);
+		transcript.dispose();
+	});
+
+	// Failed bash as group leader [bash(fail), bash(ok)] + sticky-prompt offset accuracy
+	withSlateTheme(() => {
+		const header = new Container();
+		const top = new Container();
+		top.addChild(header);
+		const chat = new Container();
+		const doc = new Container();
+		doc.children = [top, new Container(), chat];
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const tui = {
+			mode: "fullscreen",
+			terminal: { rows: 30, columns: 80, write() {} },
+			children: [doc],
+			requestRender() {},
+			getScreenLines: () => [],
+		} as unknown as TUI;
+		const transcript = makeTranscript(tui, () => cfg);
+
+		const u1 = new UserMessageComponent("First prompt", mdTheme, 1);
+		const failLead = makeCompactTool("bash", { command: "# Summary: Build\nnpm run build" }, () => cfg, tui, {
+			isError: true, output: "line1\nline2\nline3\nline4\nline5\nline6\nCommand exited with code 2",
+		});
+		const okFollow = makeCompactTool("bash", { command: "# Summary: Clean\necho done" }, () => cfg, tui);
+		const u2 = new UserMessageComponent("Second prompt", mdTheme, 1);
+		for (const c of [u1, failLead, okFollow, u2]) chat.addChild(c);
+		transcript.prepare(header);
+
+		const collapsed = doc.render(80);
+		const pCollapsed = collectUserPrompts(doc, 80);
+		assert.ok(pCollapsed && pCollapsed.prompts.length === 2);
+		const u2Collapsed = pCollapsed.prompts[1].startRow;
+
+		// Expand group via leader header click
+		failLead.handleMouse(makeMouseClick(6, 1, 80, collapsed.length));
+		const expandedLines = plain(doc.render(80));
+		const expandedDelta = expandedLines.length - collapsed.length;
+		const pExpanded = collectUserPrompts(doc, 80);
+		assert.ok(pExpanded && pExpanded.prompts.length === 2);
+		assert.equal(pExpanded.prompts[1].startRow, u2Collapsed + expandedDelta);
+
+		// Click failed member directly below leader header (y = 2) -> expands member
+		const failRowInGroup = expandedLines.findIndex(l => l.includes("┃ ✗ Ran Build")) - expandedLines.findIndex(l => l.includes("│ ▾ Ran 2 commands"));
+		assert.equal(failRowInGroup, 1);
+		failLead.handleMouse(makeMouseClick(6, 2, 80, expandedLines.length));
+		assert.equal((failLead as unknown as { expanded: boolean }).expanded, true);
+
+		// Collapse via leader header -> restores exact sticky-prompt row
+		failLead.handleMouse(makeMouseClick(6, 1, 80, doc.render(80).length));
+		doc.render(80);
+		const pBack = collectUserPrompts(doc, 80);
+		assert.ok(pBack && pBack.prompts[1].startRow === u2Collapsed);
+		transcript.dispose();
+	});
+});
+
+test("compact failed group summaries preserve failure counts cleanly across narrow widths", () => {
+	const scenarios = [
+		() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			chat.addChild(makeCompactTool("edit", { path: "src/a.ts" }, () => cfg, tui, { details: { diff: "+1\n+2\n-1\n" } }));
+			chat.addChild(makeCompactTool("edit", { path: "src/b.ts" }, () => cfg, tui, { details: { diff: "+3\n-2\n" } }));
+			chat.addChild(makeCompactTool("bash", { command: "exit 1" }, () => cfg, tui, { isError: true, output: "err\nCommand exited with code 1" }));
+			chat.addChild(makeCompactTool("codemode", { code: "return 1" }, () => cfg, tui, { details: { calls: [{ name: "bash", status: "error" }] } }));
+			chat.addChild(makeCompactTool("read", { path: "src/c.ts" }, () => cfg, tui));
+			transcript.prepare(undefined);
+			return { chat, transcript };
+		},
+		() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			chat.addChild(makeCompactTool("codemode", { code: "return 1" }, () => cfg, tui));
+			chat.addChild(makeCompactTool("codemode", { code: "return 2" }, () => cfg, tui, { details: { calls: [{ name: "bash", status: "error" }] } }));
+			chat.addChild(makeCompactTool("codemode", { code: "throw 1" }, () => cfg, tui, { isError: true, output: "boom" }));
+			transcript.prepare(undefined);
+			return { chat, transcript };
+		},
+	];
+
+	for (const build of scenarios) {
+		withSlateTheme(() => {
+			const { chat, transcript } = build();
+			for (const width of [120, 80, 60, 38, 24, 12, 8, 1]) {
+				const lines = chat.render(width);
+				for (const line of lines) {
+					assert.ok(visibleWidth(line) <= width, `width ${width} overflow: ${stripTerminalSequences(line)}`);
+				}
+				if (width === 38 || width === 24) {
+					assert.match(plain(lines).join("\n"), /2 failed/, `width ${width} dropped failure count:\n${plain(lines).join("\n")}`);
+				}
+			}
+			transcript.dispose();
+		});
+	}
+});
+
+test("compact loading state stays unchanged while a previous exec call has failed", () => {
+	// streamingPreview: false -> keeps single live row with no premature ✗/failed
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		const b1 = makeCompactTool("bash", { command: "# Summary: First\nexit 1" }, () => cfg, tui, { isError: true, output: "fail\nCommand exited with code 1" });
+		const b2 = makeCompactTool("bash", { command: "# Summary: Second\nsleep 1" }, () => cfg, tui, { isPartial: true, output: "running" });
+		chat.addChild(b1);
+		chat.addChild(b2);
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ▸ 2 tool calls · 1 running"]);
+		b2.updateResult({ content: [text("ok")], details: {}, isError: false }, false);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ Ran 2 commands · 1 failed"]);
+		transcript.dispose();
+	});
+
+	// streamingPreview: true -> live command stays visible below settled group and joins on failure completion
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: true };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		const b1 = makeCompactTool("bash", { command: "# Summary: First\necho ok" }, () => cfg, tui);
+		const b2 = makeCompactTool("bash", { command: "# Summary: Second\necho ok" }, () => cfg, tui);
+		const b3 = makeCompactTool("bash", { command: "# Summary: Third\nexit 2" }, () => cfg, tui, { isPartial: true, output: "working" });
+		chat.addChild(b1);
+		chat.addChild(b2);
+		chat.addChild(b3);
+		transcript.prepare(undefined);
+
+		const during = plain(chat.render(100)).join("\n");
+		assert.match(during, /│ ✓ Ran 2 commands/);
+		assert.match(during, /▸ Running Third/);
+		assert.doesNotMatch(during, /failed/);
+
+		b3.updateResult({ content: [text("boom\nCommand exited with code 2")], details: {}, isError: true }, false);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ Ran 3 commands · 1 failed"]);
+		transcript.dispose();
+	});
+});
+
+test("compact breaks grouping for aborted exec tools while folding ordinary non-zero exits", () => {
+	const abortedCases: Array<{ label: string; name: string; args: Record<string, unknown>; output: string; expected: RegExp }> = [
+		{
+			label: "pre-exec bash Operation aborted",
+			name: "bash",
+			args: { command: "# Summary: Slow step\nsleep 10" },
+			output: "Operation aborted",
+			expected: /Operation aborted/,
+		},
+		{
+			label: "mid-exec bash Command aborted with stdout",
+			name: "bash",
+			args: { command: "# Summary: Stream step\nsleep 10" },
+			output: "partial stdout\n\nCommand aborted",
+			expected: /Command aborted/,
+		},
+		{
+			label: "bare mid-exec bash Command aborted",
+			name: "bash",
+			args: { command: "# Summary: Bare abort\nsleep 10" },
+			output: "Command aborted",
+			expected: /Command aborted/,
+		},
+		{
+			label: "pre-exec codemode Operation aborted",
+			name: "codemode",
+			args: { code: "// Summary: Script abort\nreturn 1" },
+			output: "Operation aborted",
+			expected: /Operation aborted/,
+		},
+	];
+
+	for (const tc of abortedCases) {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+			chat.addChild(makeCompactTool(tc.name, tc.args, () => cfg, tui, { isError: true, details: {}, output: tc.output }));
+			transcript.prepare(undefined);
+
+			const out = plain(chat.render(100)).join("\n");
+			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
+			assert.match(out, /┃ ✗/, `${tc.label}:\n${out}`);
+			assert.match(out, tc.expected, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			transcript.dispose();
+		});
+	}
+
+	// Ordinary non-zero exit whose earlier output mentions "Command aborted" still folds
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+		chat.addChild(makeCompactTool("bash", { command: "# Summary: Echo abort\necho Command aborted; exit 1" }, () => cfg, tui, {
+			isError: true, details: {}, output: "Command aborted\n\nCommand exited with code 1",
+		}));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ 2 tool calls · 1 failed"]);
+		transcript.dispose();
+	});
+});
+
+test("compact failed group summaries shrink monotonically across continuous narrow widths", () => {
+	const checkMonotonic = (
+		build: (cfg: () => CompactConfig, tui: TUI) => void,
+		opts: { maxWidth: number; failText: string; diffText: string; detailText: string; minFailWidth: number; minDiffWidth: number },
+	) => {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			build(() => cfg, tui);
+			transcript.prepare(undefined);
+
+			let seenFail = false;
+			let seenDiff = false;
+			let seenDetail = false;
+			for (let width = 1; width <= opts.maxWidth; width++) {
+				const lines = chat.render(width);
+				for (const line of lines) {
+					assert.ok(visibleWidth(line) <= width, `width ${width} overflow: ${stripTerminalSequences(line)}`);
+				}
+				const textOut = plain(lines).join("\n");
+				const hasFail = textOut.includes(opts.failText);
+				const hasDiff = textOut.includes(opts.diffText);
+				const hasDetail = textOut.includes(opts.detailText);
+				if (width >= 12) {
+					assert.ok(!seenFail || hasFail, `width ${width} lost failure count "${opts.failText}": ${textOut}`);
+					assert.ok(!seenDiff || hasDiff, `width ${width} lost diff "${opts.diffText}": ${textOut}`);
+					assert.ok(!seenDetail || hasDetail, `width ${width} lost detail "${opts.detailText}": ${textOut}`);
+					seenFail ||= hasFail;
+					seenDiff ||= hasDiff;
+					seenDetail ||= hasDetail;
+				}
+				if (width >= opts.minFailWidth) {
+					assert.ok(hasFail, `width ${width} missing "${opts.failText}": ${textOut}`);
+				}
+				if (width >= opts.minDiffWidth) {
+					assert.ok(hasDiff, `width ${width} missing "${opts.diffText}": ${textOut}`);
+				}
+			}
+			transcript.dispose();
+		});
+	};
+
+	// edit(+1) + failed bash: covers critical widths 20 (1 failed) and 28..32 (+1 monotonic)
+	checkMonotonic((cfg, tui) => {
+		const chat = tui.children[1] as Container;
+		chat.addChild(makeCompactTool("edit", { path: "a.ts" }, cfg, tui, { details: { diff: "+x\n" } }));
+		chat.addChild(makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isError: true, output: "err\nCommand exited with code 1" }));
+	}, { maxWidth: 56, failText: "1 failed", diffText: "+1", detailText: "1 file changed", minFailWidth: 20, minDiffWidth: 22 });
+
+	// Multi-digit diff + multiple failures: edit(+42 -17) + failed bash + codemode subcall error
+	checkMonotonic((cfg, tui) => {
+		const chat = tui.children[1] as Container;
+		const diff = "+a\n".repeat(42) + "-b\n".repeat(17);
+		chat.addChild(makeCompactTool("edit", { path: "a.ts" }, cfg, tui, { details: { diff } }));
+		chat.addChild(makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isError: true, output: "err\nCommand exited with code 1" }));
+		chat.addChild(makeCompactTool("codemode", { code: "return 1" }, cfg, tui, { details: { calls: [{ name: "bash", status: "error" }] } }));
+	}, { maxWidth: 60, failText: "2 failed", diffText: "+42 -17", detailText: "1 file changed", minFailWidth: 20, minDiffWidth: 27 });
+});
+
+test("compact keeps Code Mode script aborts and retry cancellations ungrouped while folding ordinary errors", () => {
+	const makeMultiBlockTool = (
+		name: string,
+		args: Record<string, unknown>,
+		cfg: () => CompactConfig,
+		tui: TUI,
+		content: string[],
+		isError: boolean,
+		details?: Record<string, unknown>,
+	) => {
+		const renderer = resolveToolRenderer(name, () => undefined, () => true, undefined, cfg);
+		const def = { name, label: name, description: name, parameters: {}, execute: async () => ({ content: [], details: {} }), ...renderer };
+		const comp = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { outputPad: 1 }, def as never, tui, "/repo");
+		comp.markExecutionStarted();
+		comp.setArgsComplete();
+		comp.updateResult({ content: content.map(text), details, isError }, false);
+		return comp;
+	};
+
+	const cmAborts: Array<{ label: string; trailer: string }> = [
+		{ label: "did not start", trailer: "The script did not start." },
+		{ label: "no tool calls", trailer: "No tool calls were made." },
+		{ label: "call summary", trailer: "Tool calls made before the failure (they are not undone): read (ok), bash (cancelled)" },
+	];
+
+	for (const tc of cmAborts) {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+			chat.addChild(makeMultiBlockTool(
+				"codemode",
+				{ code: "// Summary: Script\nreturn 1" },
+				() => cfg,
+				tui,
+				[
+					"Script failed\nWall time 0.1 seconds\nOutput:\n",
+					`Script error:\nScript aborted: Execution aborted\n\n${tc.trailer}`,
+				],
+				true,
+				{ calls: [] },
+			));
+			transcript.prepare(undefined);
+
+			const out = plain(chat.render(100)).join("\n");
+			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
+			assert.match(out, /Script aborted/, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			transcript.dispose();
+		});
+	}
+
+	// Ordinary script error (even with decoy abort text in earlier stdout) still folds
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+		chat.addChild(makeMultiBlockTool(
+			"codemode",
+			{ code: "// Summary: Decoy\nthrow new ReferenceError('x')" },
+			() => cfg,
+			tui,
+			[
+				"Script failed\nWall time 0.1 seconds\nOutput:\n",
+				"Script error:\nScript aborted: fake\n\nNo tool calls were made.\nScript error:\nReferenceError: x is not defined\n\nNo tool calls were made.",
+			],
+			true,
+			{ calls: [] },
+		));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ 2 tool calls · 1 failed"]);
+		transcript.dispose();
+	});
+
+	// Completed codemode with a cancelled subcall (no error status) still folds as success
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+		chat.addChild(makeCompactTool("codemode", { code: "// Summary: Partial cancel\nreturn 1" }, () => cfg, tui, {
+			details: { calls: [{ name: "bash", status: "cancelled" }] },
+		}));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+		transcript.dispose();
+	});
+
+	// Retry cancellation (singular & plural) with no details keeps both bash calls ungrouped
+	for (const msg of ["Aborted after 1 retry attempt", "Aborted after 2 retry attempts"]) {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+
+			chat.addChild(makeMultiBlockTool("bash", { command: "echo first" }, () => cfg, tui, [msg], true, undefined));
+			chat.addChild(makeMultiBlockTool("bash", { command: "echo second" }, () => cfg, tui, [msg], true, undefined));
+			transcript.prepare(undefined);
+
+			const out = plain(chat.render(100)).join("\n");
+			assert.equal(out.split(msg).length - 1, 2, out);
+			assert.doesNotMatch(out, /Ran 2 commands|2 failed/, out);
+			transcript.dispose();
+		});
+	}
+
+	// Ordinary non-zero exit whose earlier stdout mentions retry abort still folds
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+		const transcript = makeTranscript(tui, () => cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+
+		chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+		chat.addChild(makeCompactTool("bash", { command: "echo retry" }, () => cfg, tui, {
+			isError: true, details: {}, output: "Aborted after 1 retry attempt\n\nCommand exited with code 1",
+		}));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ 2 tool calls · 1 failed"]);
+		transcript.dispose();
+	});
+});
+
+test("compact keeps truncated bash/powershell timeouts and unsaved codemode truncation visible", () => {
+	const breakCases: Array<{ label: string; name: string; args: Record<string, unknown>; content: string[]; isError: boolean; expected: RegExp }> = [
+		{
+			label: "lines truncation + Full output + timeout",
+			name: "bash",
+			args: { command: "seq 1 2100; sleep 5" },
+			content: ["line2100\n\n[Showing lines 101-2100 of 2100. Full output: /tmp/pi-bash-test.log]\n\nCommand timed out after 1 seconds"],
+			isError: true,
+			expected: /\/tmp\/pi-bash-test\.log/,
+		},
+		{
+			label: "bytes truncation + background shell timeout suffix",
+			name: "bash",
+			args: { command: "yes | head -c 80000; sleep 5" },
+			content: ["tail\n\n[Showing lines 101-2100 of 2100 (50KB limit). Full output: /tmp/pi-bash-bytes.log]\n\nCommand timed out after 1 seconds. The shell exited with code 0 after 0.2 seconds, but background processes it started kept writing output until the timeout."],
+			isError: true,
+			expected: /\/tmp\/pi-bash-bytes\.log/,
+		},
+		{
+			label: "powershell lastLinePartial + Could not save + timeout",
+			name: "powershell",
+			args: { command: "long-line" },
+			content: ["tail\n\n[Showing last 50KB of line 1 (line is 120KB). Could not save the full output: ENOSPC]\n\nCommand timed out after 5 seconds"],
+			isError: true,
+			expected: /Could not save the full output: ENOSPC/,
+		},
+		{
+			label: "bash truncation + Could not save + terminated without exit code",
+			name: "bash",
+			args: { command: "kill-self" },
+			content: ["tail\n\n[Showing lines 101-2100 of 2100. Could not save the full output: EACCES]\n\nCommand terminated without an exit code"],
+			isError: true,
+			expected: /Could not save the full output: EACCES/,
+		},
+		{
+			label: "codemode unsaved truncation without details.fullOutputPath",
+			name: "codemode",
+			args: { code: "return 'x'.repeat(100000)" },
+			content: [
+				"Script completed\nWall time 0.5 seconds\nOutput:\n",
+				"Warning: truncated output (original token count: 9000)\nTotal output lines: 500\n\nhead…5000 tokens truncated…tail\n\n[Could not save the full output: ENOSPC]",
+			],
+			isError: false,
+			expected: /Could not save full output · ENOSPC[\s\S]*Output truncated by tool/,
+		},
+	];
+
+	for (const tc of breakCases) {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+			const renderer = resolveToolRenderer(tc.name, () => undefined, () => true, undefined, () => cfg);
+			const def = { name: tc.name, label: tc.name, description: tc.name, parameters: {}, execute: async () => ({ content: [], details: {} }), ...renderer };
+			const comp = new ToolExecutionComponent(tc.name, `${tc.name}-${Math.random()}`, tc.args, { outputPad: 1 }, def as never, tui, "/repo");
+			comp.markExecutionStarted();
+			comp.setArgsComplete();
+			comp.updateResult({ content: tc.content.map(text), details: {}, isError: tc.isError }, false);
+			chat.addChild(comp);
+			transcript.prepare(undefined);
+
+			const out = plain(chat.render(140)).join("\n");
+			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
+			assert.match(out, tc.expected, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			transcript.dispose();
+		});
+	}
+
+	// Non-truncation controls still fold
+	const foldControls = [
+		{ label: "ordinary timeout without truncation", output: "still working\n\nCommand timed out after 5 seconds" },
+		{ label: "echoed truncation line exiting with code 1", output: "[Showing lines 101-2100 of 2100. Full output: /tmp/fake.log]\n\nCommand exited with code 1" },
+	];
+	for (const tc of foldControls) {
+		withSlateTheme(() => {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const cfg: CompactConfig = { enabled: true, streamingPreview: false };
+			const transcript = makeTranscript(tui, () => cfg);
+			(transcript as unknown as { chat: Container }).chat = chat;
+
+			chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
+			chat.addChild(makeCompactTool("bash", { command: "echo control" }, () => cfg, tui, {
+				isError: true, details: {}, output: tc.output,
+			}));
+			transcript.prepare(undefined);
+
+			assert.deepEqual(plain(chat.render(100)), ["", "  │ ✗ 2 tool calls · 1 failed"], tc.label);
+			transcript.dispose();
+		});
+	}
 });
