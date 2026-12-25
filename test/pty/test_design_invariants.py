@@ -210,23 +210,21 @@ def verify_live_pty_invariants(pi_bin: str):
         assert not empty_cells, f"Compact mode painted bg cells: {empty_cells[:5]}"
 
         cp.send(b"PTY exercise \xe7\x95\x8c\xe4\xb8\xad\xe8\xaa\x9e\r")
-        cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and "Worked for" in t.text())
-        r_read = cp.term.find_row("│ ✓ Read sample.txt")
-        r_cmds, c_cmds, cmd_cells = cp.term.find_span("│ ✓ Ran 4 commands")
+        cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and "│ ✓ 5 tool calls" in t.text())
+        r_cmds, c_cmds, cmd_cells = cp.term.find_span("│ ✓ 5 tool calls")
         assert c_cmds == 2, f"Compact group rail expected at col 2, got {c_cmds}"
-        assert r_cmds == r_read + 1, f"Expected grouped exec row immediately below Read in compact mode ({r_read} -> {r_cmds}):\n{cp.term.text()}"
+        assert "Read sample.txt" not in cp.term.text() and "Worked for" not in cp.term.text(), cp.term.text()
         assert_cells(cmd_cells[0:1], fg=dark["borderMuted"], label="compact group rail │")
         assert_cells(cmd_cells[2:3], fg=dark["dim"], label="compact group check ✓")
-        assert_cells(cmd_cells[4:18], fg=dark["muted"], label="compact group label")
-        r_worked = cp.term.find_row("· Worked for")
+        assert_cells(cmd_cells[4:], fg=dark["dim"], label="compact group label")
         r_finished = cp.term.find_row("PTY fixture finished")
-        assert r_worked == r_finished + 2 and not cp.term.lines()[r_worked - 1].strip(), cp.term.text()
+        assert r_finished == r_cmds + 2 and not cp.term.lines()[r_finished - 1].strip(), cp.term.text()
 
         # Error turn stays expanded on bold ┃ rail with no blank ┃ separators
         cp.send(b"PTY exercise edit and error\r")
-        cp.wait("compact error turn", lambda t: "Heading One" in t.text() and "Command exited with code 2" in t.text() and "Worked for" in t.text())
+        cp.wait("compact error turn", lambda t: "Heading One" in t.text() and "Command exited with code 2" in t.text() and "Worked for" not in t.text())
         r_next = cp.term.find_row("PTY exercise edit and error")
-        assert r_next == cp.term.find_row("· Worked for") + 2 and not cp.term.lines()[r_next - 1].strip(), cp.term.text()
+        assert r_next == cp.term.find_row("PTY fixture finished") + 2 and not cp.term.lines()[r_next - 1].strip(), cp.term.text()
         r_err, c_err, err_cells = cp.term.find_span("┃ ✗ Ran Fail fixture command")
         assert c_err == 2, f"Compact error rail expected at col 2, got {c_err}"
         assert_cells(err_cells[0:1], fg=dark["error"], label="compact error rail ┃")
@@ -262,7 +260,7 @@ def verify_live_pty_invariants(pi_bin: str):
         cp.send(b"/ui-compact on\r")
         cp.wait(
             "compact on live",
-            lambda t: "│ ✓ Ran 4 commands" in t.text() and span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 3,
+            lambda t: "│ ✓ 5 tool calls" in t.text() and span_if_visible(t, "┃ ✗ Ran Fail fixture command", "Command exited with code 2") == 3,
         )
 
     with PiPtySession(pi_bin, cols=80, rows=24, mode="regular", settings={"compact": True}) as reg_cp:

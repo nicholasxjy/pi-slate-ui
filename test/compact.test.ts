@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { AssistantMessageComponent, BashExecutionComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, BashExecutionComponent, CustomMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type MarkdownTheme, Spacer, stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { slateTheme } from "../src/appearance.ts";
-import { EMPTY_LINES, toolCompactPhase } from "../src/compact-groups.ts";
+import { EMPTY_LINES } from "../src/compact-groups.ts";
 import { DEFAULT_COMPACT_CONFIG, parseCompactConfig, resolveCompactArg, type CompactConfig } from "../src/compact.ts";
 import { collectUserPrompts } from "../src/sticky-prompt.ts";
 import { ThinkingTranscript } from "../src/thinking.ts";
@@ -56,10 +56,11 @@ function makeTranscript(tui: TUI, compact: () => CompactConfig, getToolsExpanded
 
 test("parseCompactConfig handles boolean, object, and invalid values", () => {
 	assert.deepEqual(parseCompactConfig(undefined), DEFAULT_COMPACT_CONFIG);
-	assert.deepEqual(parseCompactConfig(false), { enabled: false, streamingPreview: true });
-	assert.deepEqual(parseCompactConfig(true), { enabled: true, streamingPreview: true });
-	assert.deepEqual(parseCompactConfig({}), { enabled: true, streamingPreview: true });
-	assert.deepEqual(parseCompactConfig({ enabled: false }), { enabled: false, streamingPreview: true });
+	assert.deepEqual(parseCompactConfig(false), { enabled: false, streamingPreview: false });
+	assert.deepEqual(parseCompactConfig(true), { enabled: true, streamingPreview: false });
+	assert.deepEqual(parseCompactConfig({}), { enabled: true, streamingPreview: false });
+	assert.deepEqual(parseCompactConfig({ enabled: false }), { enabled: false, streamingPreview: false });
+	assert.deepEqual(parseCompactConfig({ streamingPreview: true }), { enabled: true, streamingPreview: true });
 	assert.deepEqual(parseCompactConfig({ enabled: true, streamingPreview: false }), { enabled: true, streamingPreview: false });
 	assert.deepEqual(parseCompactConfig({ streamingPreview: false }), { enabled: true, streamingPreview: false });
 	assert.deepEqual(parseCompactConfig("yes"), DEFAULT_COMPACT_CONFIG);
@@ -80,7 +81,7 @@ test("resolveCompactArg parses toggle, on, off, and rejects unknown values", () 
 	assert.equal(resolveCompactArg("auto"), undefined);
 });
 
-test("compact bash streaming uses 2-line preview by default and 1-line when streamingPreview is false", () => {
+test("compact bash streaming shows a header by default and one extra line on request", () => {
 	let cfg: CompactConfig = { enabled: true, streamingPreview: true };
 	const renderer = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => cfg);
 	assert.ok(renderer.renderCall && renderer.renderResult);
@@ -127,7 +128,7 @@ test("compact bash streaming uses 2-line preview by default and 1-line when stre
 });
 
 test("compact live output hides OSC 8 targets crossing the tail boundary", () => {
-	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig(true));
+	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig({ streamingPreview: true }));
 	assert.ok(renderResult);
 	const options = { expanded: false, isPartial: true };
 	const target = `https://example.org/${"x".repeat(600)}?private=${"y".repeat(450)}`;
@@ -139,7 +140,7 @@ test("compact live output hides OSC 8 targets crossing the tail boundary", () =>
 });
 
 test("compact live output waits for an unfinished OSC target before showing the label", () => {
-	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig(true));
+	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig({ streamingPreview: true }));
 	assert.ok(renderResult);
 	const ctx = context({ isPartial: true });
 	for (const opener of ["\x1b]", "\x9d"]) {
@@ -154,7 +155,7 @@ test("compact live output waits for an unfinished OSC target before showing the 
 });
 
 test("compact live output selects the last visible line after normalizing progress and ANSI", () => {
-	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig(true));
+	const { renderResult } = resolveToolRenderer("bash", () => undefined, () => true, undefined, () => parseCompactConfig({ streamingPreview: true }));
 	assert.ok(renderResult);
 	const options = { expanded: false, isPartial: true };
 	for (const [raw, expected] of [
@@ -200,7 +201,7 @@ test("compact live rows fit the viewport and defer metadata until completion or 
 });
 
 test("compact Agent uses a single status row while preserving native live components", () => {
-	const cfg = parseCompactConfig(true);
+	const cfg = parseCompactConfig({ streamingPreview: true });
 	const output = { content: [text("raw update")], details: { status: "running", activity: "reviewing ".repeat(20) } };
 	const options = { expanded: false, isPartial: true };
 	const render = resolveToolRenderer("Agent", () => undefined, () => true, undefined, () => cfg).renderResult!;
@@ -374,7 +375,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 		const leaderCollapsed = plain(t1.render(80));
 		assert.equal(leaderCollapsed.length, 2);
 		assert.equal(leaderCollapsed[0], "");
-		assert.match(leaderCollapsed[1], /│ ✓ Read 2 files · a\.ts, b\.ts/);
+		assert.equal(leaderCollapsed[1], "  │ ✓ Read 2 files");
 		assert.equal(t2.render(80), EMPTY_LINES);
 		// Failed tool keeps leading spacer; tool after failed tool also keeps leading spacer
 		assert.equal(plain(tErr.render(80))[0], "");
@@ -434,7 +435,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 	}
 });
 
-test("compact mode shortens the prompt preview but keeps spacing around Thought and Worked for", () => {
+test("compact mode gives the answer its own space and restores thinking and elapsed time on demand", () => {
 	const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 	const prevTheme = (globalThis as Record<symbol, unknown>)[THEME_KEY];
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
@@ -479,18 +480,19 @@ test("compact mode shortens the prompt preview but keeps spacing around Thought 
 		assert.equal(compactUserRows.length, 2);
 		assert.match(compactUserRows[1], /…/);
 
-		const assertSpacing = () => {
-			const rows = plain(chat.render(80)).slice(user.render(80).length);
-			assert.deepEqual(rows.slice(0, -1).map(row => row.trim()), [
-				"", "◇ Thought", "", "Answer line", "", "· Worked for 42ms", "",
-			]);
-			assert.match(rows.at(-1)!, /Next prompt/);
-		};
-		assertSpacing();
+		const rows = () => plain(chat.render(80)).slice(user.render(80).length).map(row => row.trim());
+		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
+		assert.match(rows().at(-1)!, /Next prompt/);
+		const keys = { getUserBindings: () => ({}) } as never;
+		assert.equal(transcript.handleKey("\x05", keys), true);
+		assert.ok(rows().some(line => line.includes("◇ Thought")));
+		assert.ok(rows().some(line => line.endsWith("c")));
+		assert.equal(transcript.handleKey("\x05", keys), true);
+		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
 		cfg = { enabled: false, streamingPreview: true };
 		transcript.invalidateAll();
 		assert.equal(plain(user.render(80)).length, 3);
-		assertSpacing();
+		assert.deepEqual(rows().slice(0, -1), ["", "◇ Thought", "", "Answer line", "", "· Worked for 42ms", ""]);
 
 		transcript.dispose();
 	} finally {
@@ -546,21 +548,7 @@ function makeMouseClick(x: number, y: number, width: number, height: number) {
 	return { type: "click" as const, button: "left" as const, x, y, screenX: x, screenY: y, width, height, shift: false, alt: false, ctrl: false };
 }
 
-test("toolCompactPhase classifies explore, mutate, exec, and excludes SKILL.md and non-phase tools", () => {
-	assert.equal(toolCompactPhase("read", { path: "src/index.ts" }), "explore");
-	assert.equal(toolCompactPhase("read", { path: "/skills/demo/SKILL.md" }), undefined);
-	assert.equal(toolCompactPhase("grep", { pattern: "foo" }), "explore");
-	assert.equal(toolCompactPhase("find", { pattern: "*.ts" }), "explore");
-	assert.equal(toolCompactPhase("ls", { path: "src" }), "explore");
-	assert.equal(toolCompactPhase("edit", { path: "src/index.ts" }), "mutate");
-	assert.equal(toolCompactPhase("write", { path: "src/new.ts" }), "mutate");
-	assert.equal(toolCompactPhase("bash", { command: "npm test" }), "exec");
-	assert.equal(toolCompactPhase("codemode", { code: "return 1" }), "exec");
-	assert.equal(toolCompactPhase("Agent", { prompt: "hi" }), undefined);
-	assert.equal(toolCompactPhase("mcp__github__list_issues", {}), undefined);
-});
-
-test("compact semantic-phase grouping aggregates explore, mutate diffs, exec durations, and breaks on non-phase/native tools", () => {
+test("compact combines mixed tools, skills, agents and plugins into one row with change totals", () => {
 	withSlateTheme(() => {
 		const chat = new Container();
 		const tui = makeTui(chat);
@@ -578,40 +566,41 @@ test("compact semantic-phase grouping aggregates explore, mutate diffs, exec dur
 			details: { diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new1\n+new2\n" },
 		});
 		const m2 = makeCompactTool("write", { path: "src/new.ts", content: "line1\nline2\nline3\n" }, () => cfg, tui);
-		// Exec phase: bash + codemode (sum duration >= 1s)
+		// Commands retain their summaries under the group header.
 		const x1 = makeCompactTool("bash", { command: "# Summary: Build\nnpm run build" }, () => cfg, tui, { durationMs: 1200 });
 		const x2 = makeCompactTool("codemode", { code: "// Summary: Check\nreturn 1" }, () => cfg, tui, { durationMs: 900 });
-		// Non-phase tool breaks groups + single tool stays ungrouped
+		// Skills, agents and plugin calls join the same run.
 		const single1 = makeCompactTool("read", { path: "README.md" }, () => cfg, tui);
 		const skillRead = makeCompactTool("read", { path: "skills/foo/SKILL.md" }, () => cfg, tui);
 		const single2 = makeCompactTool("read", { path: "DESIGN.md" }, () => cfg, tui);
 		const agentTool = makeCompactTool("Agent", { prompt: "review" }, () => cfg, tui, { output: "done" });
-		// native-UI tool breaks groups even when the tool name is in a compact phase
-		const native1 = makeCompactTool("read", { path: "one.ts" }, () => cfg, tui);
-		(native1 as unknown as { resultRendererComponent?: { nativeBody?: unknown } }).resultRendererComponent = { nativeBody: {} };
-		const native2 = makeCompactTool("read", { path: "two.ts" }, () => cfg, tui);
-
-		for (const c of [e1, e2, e3, e4, m1, m2, x1, x2, single1, skillRead, single2, agentTool, native1, native2]) {
+		const plugin = makeCompactTool("mcp__github__list_issues", { query: "private query" }, () => cfg, tui, {
+			native: () => new Text("issue list\nsecond issue", 0, 0),
+		});
+		for (const c of [e1, e2, e3, e4, m1, m2, x1, x2, single1, skillRead, single2, agentTool, plugin]) {
 			chat.addChild(c);
 		}
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.match(lines.find((l) => l.includes("Explored")) ?? "", /Explored 4 steps · a\/index\.ts, b\/index\.ts/);
-		assert.match(lines.find((l) => l.includes("Edited")) ?? "", /Edited 2 files · thinking\.ts, new\.ts \+5 -1/);
-		assert.match(lines.find((l) => l.includes("Ran 2 commands")) ?? "", /Ran 2 commands · Build, Check · 2\.1s/);
-		// SKILL.md, Agent, and native tool remain ungrouped
-		assert.ok(lines.some((l) => l.includes("Skill foo")));
-		assert.ok(lines.some((l) => l.includes("README.md")));
-		assert.ok(lines.some((l) => l.includes("DESIGN.md")));
-		assert.ok(lines.some((l) => l.includes("one.ts")));
-		assert.ok(lines.some((l) => l.includes("two.ts")));
-		assert.ok(!lines.some((l) => l.includes("Read 2 files")));
+		assert.deepEqual(lines, ["", "  │ ✓ 13 tool calls · 2 files changed +5 -1"]);
+		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
+		const open = plain(chat.render(100));
+		assert.match(open.join("\n"), /▾ 13 tool calls/);
+		for (const title of ["Skill foo", "Read README.md", "Read DESIGN.md", "Ran Build", "Code Mode · Check", "Agent", "MCP · github / list_issues"]) {
+			assert.ok(open.some(line => line.includes(title)), open.join("\n"));
+		}
+		assert.doesNotMatch(open.join("\n"), /private query|second issue/);
+		const pluginRow = open.findIndex(line => line.includes("MCP"));
+		chat.handleMouse(makeMouseClick(6, pluginRow, 100, open.length));
+		assert.match(plain(chat.render(100)).join("\n"), /second issue/);
+		chat.handleMouse(makeMouseClick(6, 1, 100, chat.render(100).length));
+		assert.deepEqual(plain(chat.render(100)), lines);
 		transcript.dispose();
 	});
 });
 
-test("visible thoughts keep a blank row between text and a single tool in both TUI modes", () => {
+test("inline thoughts collapse without duplicate spacers and a single tool stays identifiable", () => {
 	withSlateTheme(() => {
 		for (const mode of ["fullscreen", "regular"] as const) {
 			const chat = new Container();
@@ -622,12 +611,14 @@ test("visible thoughts keep a blank row between text and a single tool in both T
 			const thought = { type: "thinking" as const, thinking: "plan" };
 			const message = makeAssistantMessage([text("Start"), thought, text("Continue")]);
 			chat.addChild(new AssistantMessageComponent(message, false, mdTheme, "Thought", 1, []));
-			chat.addChild(new AssistantMessageComponent(makeAssistantMessage([thought]), false, mdTheme, "Thought", 1, []));
+			chat.addChild(new AssistantMessageComponent(makeAssistantMessage([thought,
+				{ type: "toolCall", id: "read", name: "read", arguments: {} },
+			]), false, mdTheme, "Thought", 1, []));
 			chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
 			transcript.prepare(undefined);
 
 			const rows = plain(chat.render(80)).map(row => row.trim());
-			assert.deepEqual(rows.slice(0, -1), ["", "Start", "", "◇ Thought", "", "Continue", "", "◇ Thought", ""]);
+			assert.deepEqual(rows.slice(0, -1), ["", "Start", "", "Continue", ""]);
 			assert.match(rows.at(-1)!, /Read a\.ts/);
 			transcript.dispose();
 		}
@@ -675,14 +666,9 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 		assert.equal(r1.render(100), EMPTY_LINES);
 		assert.equal(thBridge.render(100), EMPTY_LINES);
 		assert.equal(r2.render(100), EMPTY_LINES);
-		assert.match(collapsedLines.find((l) => l.includes("Read 2 files")) ?? "", /│ ✓ Read 2 files · a\.ts, b\.ts/);
-		// The edit, standalone thought and answer are separated by one blank row each.
-		const editIdx = collapsedLines.findIndex((l) => l.includes("Edit c.ts"));
-		const thoughtIdx = collapsedLines.findIndex((l) => l.includes("◇ Thought"));
-		assert.equal(thoughtIdx, editIdx + 2);
-		assert.equal(collapsedLines[thoughtIdx - 1], "");
-		assert.equal(collapsedLines[thoughtIdx + 1], "");
-		assert.match(collapsedLines[thoughtIdx + 2], /Done\./);
+		assert.equal(m1.render(100), EMPTY_LINES);
+		assert.equal(thStandalone.render(100), EMPTY_LINES);
+		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "", "Done."]);
 
 		// Clicking collapsed Thought leader expands group showing header + leading Thought + reads + bridge Thought
 		const leaderRendered = plain(thLead.render(100));
@@ -690,7 +676,7 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 		const hit = thLead.handleMouse(makeMouseClick(6, leaderHeaderY, 100, leaderRendered.length));
 		assert.equal(hit?.handled, true);
 		const expandedLines = plain(chat.render(100));
-		assert.ok(expandedLines.some((l) => l.includes("▾ Read 2 files")));
+		assert.ok(expandedLines.some((l) => l.includes("▾ 3 tool calls")));
 		const thoughts = expandedLines.flatMap((line, i) => line.includes("◇ Thought") ? [i] : []);
 		assert.equal(thoughts.length, 3);
 		for (const i of thoughts) {
@@ -717,7 +703,102 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 	});
 });
 
-test("compact streaming tool stays visible below settled group and folds incrementally on completion; errors break groups", () => {
+test("compact defaults to a single live row, splits at a failed call and keeps the answer visible", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const first = makeCompactTool("read", { path: "before.ts" }, cfg, tui);
+		const shell = makeCompactTool("bash", { command: "run --verbose" }, cfg, tui, { isPartial: true, output: "debug" });
+		const plugin = makeCompactTool("other", {}, cfg, tui, { isPartial: true, output: "updating" });
+		const answer = new AssistantMessageComponent(makeAssistantMessage([text("Result **ready**")], "stop"), false, mdTheme);
+		for (const c of [first, shell, plugin, answer]) chat.addChild(c);
+		transcript.prepare(undefined);
+		const rows = () => plain(chat.render(80)).map(line => line.trim());
+		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "", "Result ready"]);
+		plugin.updateResult({ content: [text("plugin done")], details: {}, isError: false });
+		assert.equal(rows()[1], "│ ▸ 3 tool calls · 1 running");
+		shell.updateResult({ content: [text("bad option\nCommand exited with code 1")], details: {}, isError: true });
+		const after = rows().join("\n");
+		assert.match(after, /Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
+		assert.doesNotMatch(after, /3 tool calls|plugin done/);
+		transcript.dispose();
+	});
+});
+
+test("compact preserves native alerts and controls, interrupted turns and Agent handoffs", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		let clicks = 0;
+		const control = Object.assign(new Text("interactive widget", 0, 0), {
+			handleMouse() { clicks++; return { handled: true }; },
+		});
+		const interrupted = Object.assign(new Container(), {
+			entry: { customType: "pi-slate-ui:work-duration", data: { ms: 42, aborted: true } },
+			hasContent: () => true, outputPad: 1,
+		});
+		interrupted.addChild(new Spacer(1));
+		interrupted.addChild(new Text("⊘ Interrupted after 42ms", 0, 0));
+		for (const c of [
+			makeCompactTool("read", { path: "start.ts" }, cfg, tui),
+			makeCompactTool("widget", {}, cfg, tui, { native: () => control }),
+			makeCompactTool("custom", {}, cfg, tui, { native: () => new Text("first\nWarning: check limits", 0, 0) }),
+			makeCompactTool("custom", {}, cfg, tui, { details: { warning: "limit" }, native: () => new Text("limit reached", 0, 0) }),
+			makeCompactTool("Agent", {}, cfg, tui, { details: { status: "background", agentId: "worker-7" } }),
+			makeCompactTool("Agent", {}, cfg, tui, { details: { status: "error", error: "agent failed" } }),
+			makeCompactTool("read", { path: "end.ts" }, cfg, tui),
+			interrupted,
+		]) chat.addChild(c);
+		transcript.prepare(undefined);
+		const rows = plain(chat.render(90));
+		for (const label of ["interactive widget", "Warning: check limits", "limit reached", "worker-7", "agent failed", "Interrupted after"]) {
+			assert.ok(rows.some(row => row.includes(label)), rows.join("\n"));
+		}
+		chat.handleMouse(makeMouseClick(6, rows.findIndex(row => row.includes("interactive widget")), 90, rows.length));
+		assert.equal(clicks, 1);
+		transcript.dispose();
+	});
+});
+
+test("static plugin records toggle individually and retain user-facing notices", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const transcript = makeTranscript(tui, () => parseCompactConfig(true));
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const data = { role: "custom" as const, customType: "build", content: "Build ready\nLog details", timestamp: 1, display: true, details: {} };
+		const message = new CustomMessageComponent(data, undefined, mdTheme);
+		const warning = new CustomMessageComponent({ ...data, details: { warning: "limit" } }, () => new Text("Notice\ncheck quota", 0, 0), mdTheme);
+		const report = new Text("检查完成\n更多详情", 0, 0);
+		const live = new CustomMessageComponent(data, () => report, mdTheme);
+		chat.addChild(message);
+		chat.addChild(warning);
+		chat.addChild(live);
+		const original = message.render;
+		transcript.prepare(undefined);
+		assert.deepEqual(plain(message.render(80)), ["", "  › [build] Build ready …"]);
+		assert.deepEqual(plain(live.render(80)), ["", "  › 检查完成 …"]);
+		report.setText("检查完成\n警告：仍有改动");
+		assert.match(plain(live.render(80)).join("\n"), /警告：仍有改动/);
+		assert.match(plain(warning.render(80)).join("\n"), /check quota/);
+		for (const width of [1, 12, 38, 80]) assert.ok(message.render(width).every(row => visibleWidth(row) <= width));
+		chat.handleMouse(makeMouseClick(6, 1, 80, chat.render(80).length));
+		const open = plain(chat.render(80));
+		assert.match(open.join("\n"), /Log details/);
+		chat.handleMouse(makeMouseClick(6, open.findIndex(row => row.includes("[build]")), 80, open.length));
+		assert.doesNotMatch(plain(chat.render(80)).join("\n"), /Log details/);
+		transcript.dispose();
+		assert.equal(message.render, original);
+	});
+});
+
+test("opt-in streaming preview stays visible below a settled group and joins it on completion", () => {
 	withSlateTheme(() => {
 		const chat = new Container();
 		const tui = makeTui(chat);
@@ -740,7 +821,7 @@ test("compact streaming tool stays visible below settled group and folds increme
 		// Settle r3 -> incrementally joins the same group
 		r3.updateResult({ content: [text("ok")], details: {}, isError: false }, false);
 		lines = plain(chat.render(80));
-		assert.ok(lines.some((l) => l.includes("Read 3 files · a.ts, b.ts, c.ts")));
+		assert.ok(lines.some((l) => l.includes("Read 3 files")));
 		assert.equal(r3.render(80), EMPTY_LINES);
 
 		// Add failing bash then two more reads -> error breaks group with breathing room
@@ -754,7 +835,7 @@ test("compact streaming tool stays visible below settled group and folds increme
 
 		lines = plain(chat.render(80));
 		const errIdx = lines.findIndex((l) => l.includes("┃ ✗"));
-		const r4Idx = lines.findIndex((l) => l.includes("Read 2 files · d.ts, e.ts"));
+		const r4Idx = lines.findLastIndex((l) => l.includes("Read 2 files"));
 		assert.ok(errIdx > 0 && lines[errIdx - 1] === "", "failed tool preserves leading blank line");
 		assert.ok(r4Idx > errIdx && lines[r4Idx - 1] === "", "group after failed tool preserves leading blank line");
 		transcript.dispose();
@@ -819,10 +900,15 @@ test("compact mode does not retroactively group tools in regular mode", () => {
 		const r1 = makeCompactTool("read", { path: "a.ts" }, () => cfg, tui);
 		const r2 = makeCompactTool("read", { path: "b.ts" }, () => cfg, tui);
 		chat.addChild(r1);
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([
+			{ type: "thinking", thinking: "Read the second file" },
+			{ type: "toolCall", id: "read-b", name: "read", arguments: { path: "b.ts" } },
+		]), false, mdTheme));
 		chat.addChild(r2);
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(80));
+		assert.equal(lines.length, 3, "one initial spacer and two short rows");
 		assert.ok(lines.some((l) => l.includes("Read a.ts")));
 		assert.ok(lines.some((l) => l.includes("Read b.ts")));
 		assert.ok(!lines.some((l) => l.includes("Read 2 files")));
@@ -846,13 +932,13 @@ test("compact group summaries shrink cleanly across narrow widths without overfl
 		for (const c of [m1, m2, m3, x1, x2]) chat.addChild(c);
 		transcript.prepare(undefined);
 
-		for (const width of [100, 80, 60, 38, 24]) {
+		for (const width of [100, 80, 60, 38, 24, 12, 8, 1]) {
 			const lines = chat.render(width);
 			for (const line of lines) {
 				assert.ok(visibleWidth(line) <= width, `width ${width} overflow: ${stripTerminalSequences(line)}`);
 			}
 			if (width === 38) {
-				const editRow = plain(lines).find((l) => l.includes("Edited")) ?? "";
+				const editRow = plain(lines).find((l) => l.includes("5 tool calls")) ?? "";
 				assert.match(editRow, /\+4 -2/, `diff counts preserved at 38 cols: ${editRow}`);
 			}
 		}
@@ -860,7 +946,7 @@ test("compact group summaries shrink cleanly across narrow widths without overfl
 	});
 });
 
-test("compact grouped Scenario A reduces Tier 3 rows by >=50% and fits inside 80x24 viewport", () => {
+test("compact keeps a ten-call turn and its answer within 80x24 using one summary row", () => {
 	withSlateTheme(() => {
 		const run = (compactEnabled: boolean) => {
 			const chat = new Container();
@@ -917,11 +1003,11 @@ test("compact grouped Scenario A reduces Tier 3 rows by >=50% and fits inside 80
 			return { total, t1, t3: total - t1 };
 		};
 
-		const regularCompactBaselineT3 = 17; // Audited pre-grouping compact Scenario A T3 rows at 80 cols
 		const grouped = run(true);
 		const normal = run(false);
-		assert.ok(grouped.t3 <= regularCompactBaselineT3 * 0.5, `expected >=50% T3 drop vs pre-grouping compact (17), got ${grouped.t3} (normal=${normal.t3})`);
-		assert.ok(grouped.total <= 19, `expected Scenario A to fit inside 80x24 viewport (<=19 rows), got ${grouped.total}`);
+		assert.equal(grouped.t3, 2, "one summary and its leading spacer");
+		assert.ok(normal.t3 > grouped.t3);
+		assert.ok(grouped.total <= 19, "answer and prompt fit in 80x24 with room for the editor");
 	});
 });
 
@@ -936,16 +1022,14 @@ test("compact explore grouping distinguishes directories and search scopes from 
 		// ls src + ls test -> Listed 2 directories (NOT Explored 2 files)
 		chat.addChild(makeCompactTool("ls", { path: "src" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("ls", { path: "test" }, () => cfg, tui));
-		// Edit breaks the explore group
-		chat.addChild(makeCompactTool("edit", { path: "README.md" }, () => cfg, tui, { details: { diff: "+x\n" } }));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Intermediate result")]), false, mdTheme));
 		// ls + grep -> Explored 2 steps (NOT files)
 		chat.addChild(makeCompactTool("ls", { path: "docs" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("grep", { pattern: "foo", path: "src" }, () => cfg, tui));
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.ok(lines.some((l) => /│ ✓ Listed 2 directories · src, test/.test(l)), lines.join("\n"));
-		assert.ok(lines.some((l) => /│ ✓ Explored 2 steps · docs, src/.test(l)), lines.join("\n"));
+		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
 		assert.ok(!lines.some((l) => l.includes("2 files")), lines.join("\n"));
 		transcript.dispose();
 	});
@@ -1206,7 +1290,7 @@ test("compact timing-only empty thinking bridges cleanly when settled and breaks
 		transcript.timings.updateMessage(msg, { type: "thinking_end", contentIndex: 0, content: "", partial: msg });
 		asst.updateContent(msg, false);
 		lines = plain(chat.render(100));
-		assert.deepEqual(lines, ["", "  │ ✓ Read 2 files · a.ts, b.ts"]);
+		assert.deepEqual(lines, ["", "  │ ✓ Read 2 files"]);
 
 		// Expanding group reveals Read a.ts, ◇ Thought · 0.0s, and Read b.ts in order
 		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
@@ -1460,7 +1544,6 @@ test("out-of-order parallel tool completion preserves expanded group and open me
 
 test("compact path identity uses raw full paths while sanitizing display output", () => {
 	const longPrefix = "d/".repeat(260); // 520 chars
-	assert.equal(toolCompactPhase("read", { path: `${longPrefix}SKILL.md` }), undefined);
 
 	withSlateTheme(() => {
 		const chat = new Container();
@@ -1472,31 +1555,27 @@ test("compact path identity uses raw full paths while sanitizing display output"
 		// ls {} (defaults to ".") + ls { path: "src" } -> Listed 2 directories · ., src
 		chat.addChild(makeCompactTool("ls", {}, () => cfg, tui));
 		chat.addChild(makeCompactTool("ls", { path: "src" }, () => cfg, tui));
-		// Break with edit
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Now editing")]), false, mdTheme));
 		chat.addChild(makeCompactTool("edit", { path: `${longPrefix}one.ts` }, () => cfg, tui, { details: { diff: "+a\n" } }));
 		chat.addChild(makeCompactTool("edit", { path: `${longPrefix}two.ts` }, () => cfg, tui, { details: { diff: "+b\n" } }));
-		// Break with >512-char SKILL.md read
-		chat.addChild(makeCompactTool("read", { path: `${longPrefix}SKILL.md` }, () => cfg, tui));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("More reads")]), false, mdTheme));
 		// Two reads sharing >512-char prefix
 		chat.addChild(makeCompactTool("read", { path: `${longPrefix}alpha.ts` }, () => cfg, tui));
 		chat.addChild(makeCompactTool("read", { path: `${longPrefix}beta.ts` }, () => cfg, tui));
-		// Break explore phase with a write, then trailing-space duplicate distinction for read and write
-		chat.addChild(makeCompactTool("write", { path: "sep.ts", content: "0\n" }, () => cfg, tui));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Different paths")]), false, mdTheme));
 		chat.addChild(makeCompactTool("read", { path: "a.ts" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("read", { path: "a.ts " }, () => cfg, tui));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Write both")]), false, mdTheme));
 		chat.addChild(makeCompactTool("write", { path: "w.ts", content: "1\n" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("write", { path: "w.ts ", content: "2\n" }, () => cfg, tui));
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(120)).join("\n");
-		assert.match(lines, /│ ✓ Listed 2 directories · \., src/, lines);
-		assert.match(lines, /│ ✓ Edited 2 files · one\.ts, two\.ts \+2/, lines);
-		assert.doesNotMatch(lines, /Read 3 files/, `SKILL.md under >512 prefix must not group:\n${lines}`);
-		assert.match(lines, /│ ✓ Read 2 files · alpha\.ts, beta\.ts/, lines);
-		assert.ok(lines.includes("Read 2 files · a.ts") || lines.includes("│ ✓ Read 2 files"), `trailing space must count as 2 files:\n${lines}`);
-		assert.ok(!lines.includes("Read a.ts (2×)"), `trailing space collapsed into 1 file:\n${lines}`);
-		assert.ok(!lines.includes("Wrote w.ts (2×)"), `write trailing space collapsed into 1 file:\n${lines}`);
-		assert.match(lines, /│ ✓ Wrote 2 files/, lines);
+		assert.match(lines, /│ ✓ Listed 2 directories/, lines);
+		assert.match(lines, /│ ✓ Edited 2 files \+2/, lines);
+		assert.equal(lines.match(/Read 2 files/g)?.length, 2, lines);
+		assert.match(lines, /│ ✓ Wrote 2 files \+2/, lines);
+		assert.doesNotMatch(lines, /alpha\.ts|beta\.ts|one\.ts/);
 		transcript.dispose();
 	});
 });

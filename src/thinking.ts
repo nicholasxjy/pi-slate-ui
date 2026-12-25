@@ -98,6 +98,11 @@ class ThinkingBlock implements Component {
 	};
 	private active = false;
 	private ms?: number;
+	foldWithMessage = false;
+
+	get suppressed(): boolean {
+		return this.foldWithMessage && this.compact().enabled && !this.active && !this.expanded && !this.isSelected();
+	}
 
 	private readonly theme: Theme;
 	private readonly tui: TUI;
@@ -160,7 +165,7 @@ class ThinkingBlock implements Component {
 	invalidate() { this.layoutCache = undefined; this.animCache = undefined; this.body?.invalidate(); }
 
 	render(width: number): readonly string[] {
-		if (width < 1) return [];
+		if (width < 1 || this.suppressed) return EMPTY_LINES;
 		const minimal = this.tui.mode === "regular";
 		const compactCfg = this.compact();
 		const compactEnabled = compactCfg.enabled;
@@ -518,6 +523,7 @@ export class ThinkingTranscript {
 		this.getToolsExpanded = getToolsExpanded;
 		this.lastGlobalToolsExpanded = getToolsExpanded();
 		this.groupTracker = new CompactGroupTracker(theme, () => this.tui.requestRender(), {
+			groupRunning: () => !this.compact().streamingPreview,
 			isEmptyAssistant: (comp) => this.isEmptyAssistantComponent(comp),
 			isThoughtOnlyCandidate: (comp) => this.isThoughtOnlyCandidate(comp),
 			isThoughtOnlyCollapsed: (comp) => this.isThoughtOnlyCollapsed(comp),
@@ -625,7 +631,10 @@ export class ThinkingTranscript {
 	private isEmptyAssistantComponent(component: Component): boolean {
 		if (!(component instanceof AssistantMessageComponent)) return false;
 		const blocks = this.assistantThinking.get(component);
-		if (blocks && blocks.length > 0) return false;
+		if (blocks?.length) {
+			// A hidden thought between tools takes no space in regular scrollback.
+			return this.tui.mode === "regular" && blocks.every(block => block.suppressed) && this.isThoughtOnlyCandidate(component);
+		}
 		const content = component.children[0];
 		if (content instanceof Container && content.children.length > 0) return false;
 		const message = (component as unknown as { lastMessage?: AssistantMessage }).lastMessage;
@@ -760,7 +769,7 @@ export class ThinkingTranscript {
 			} else if (child instanceof Text) {
 				this.mounted.set(child, alignNotice(child, () => this.tui.mode === "fullscreen", () => this.pi.getSettings().outputPad ?? 1));
 			} else if (isPluginRecord(child)) {
-				this.mounted.set(child, alignPluginRecord(child, () => this.tui.mode === "fullscreen"));
+				this.mounted.set(child, alignPluginRecord(child, this.theme, () => this.tui.mode === "fullscreen", () => this.compact().enabled));
 			}
 		}
 		if (childrenChanged) this.groupTracker.markDirty();
@@ -809,6 +818,8 @@ export class ThinkingTranscript {
 			const slots = content.children.flatMap((child, index) => child instanceof MouseRegion || child instanceof Markdown ? [index] : []);
 			const framed = new Map<Component, ThinkingBlock>();
 			const renderedBlocks: ThinkingBlock[] = [];
+			const foldWithMessage = message.content.some(part =>
+				(part.type === "text" && part.text.trim()) || (!fullscreen && part.type === "toolCall"));
 			let inserted = 0;
 			for (const run of this.timings.runs(message)) {
 				if (!run.hasText && !run.active && run.ms === undefined) continue;
@@ -825,8 +836,10 @@ export class ThinkingTranscript {
 				);
 				blocks.set(run.start, block);
 				renderedBlocks.push(block);
+				block.foldWithMessage = foldWithMessage;
 				block.update(body, inner instanceof Markdown ? 0 : pad, run.active, run.ms);
 				if (!body) {
+					framed.set(block, block);
 					const afterPrevious = (slots[run.visibleBlocks - 1] ?? -1) + 1 + inserted;
 					const next = content.children[afterPrevious];
 					const rows = [new Spacer(1), block];
@@ -860,13 +873,14 @@ export class ThinkingTranscript {
 			} else {
 				this.assistantThinking.delete(component);
 			}
-			if (fullscreen && framed.size) {
+			if (framed.size) {
 				for (const [i, child] of content.children.entries()) {
 					if (!(child instanceof Spacer)) continue;
 					const above = framed.get(content.children[i - 1]);
 					const below = framed.get(content.children[i + 1]);
 					if (above || below) content.children[i] = {
-						render: width => above?.showSelection(width) || below?.showSelection(width) ? [] : child.render(width),
+						render: width => below?.suppressed || above?.showSelection(width) || below?.showSelection(width)
+							? EMPTY_LINES : child.render(width),
 						invalidate() {},
 					};
 				}

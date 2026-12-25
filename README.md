@@ -80,7 +80,11 @@ You can also customize individual settings. Each field is optional and the examp
 
 ### Compact mode
 
-Compact mode removes blank lines between consecutive successful tools, groups adjacent same-phase settled steps in fullscreen mode (`Read N files`, `Listed N directories`, `Searched N times`, `Explored N steps`, `Edited`/`Wrote`, and `Ran N commands`), folds adjacent collapsed thinking blocks into the group, and shortens long fullscreen prompt previews to two lines. Visible `Thought` and `Worked for` rows keep one blank line above and below, including when a group is expanded. Click a grouped row to expand it into individual steps, click any step (including the first tool or a folded thought) to inspect it while keeping the `▾` group header, or press `Ctrl+O` to break all groups globally and collapse them back on toggle. Independently expanded thoughts stay outside adjacent groups, and out-of-order parallel completions preserve already-open groups. Failed tools, streaming steps, result warnings and media (`truncation`, `fullOutputPath`, `fullOutputError`, failed Code Mode subcalls, images even when hidden), non-phase tools, `SKILL.md` reads, and native plugin UI always break groups and stay visible. Regular scrolling mode keeps tight one-line rows without retroactive grouping.
+Compact mode keeps prompts and replies in view. In fullscreen, consecutive tool and plugin calls share a single dim row, even when the work moves from reading files to editing them and running checks. A row might show `│ ▸ 6 tool calls · 2 running`, then `│ ✓ 6 tool calls · 2 files changed +3 -2`. Each assistant reply starts a new section. Regular mode keeps individual short rows to preserve terminal scrollback.
+
+- Click a group to see the steps, then click a step for details. Click the `▾` header to close the group. `Ctrl+O` expands or collapses tool output, plugin records and the elapsed time for completed turns.
+- Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Long fullscreen prompts preview two lines.
+- Multiline plugin text folds to a clickable preview. Interactive controls, failed commands, interruptions, truncation notices and images stay visible.
 
 To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
 
@@ -90,7 +94,7 @@ To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settin
 }
 ```
 
-Or configure it with an object (all fields are optional):
+To also preview live output, use an object.
 
 ```json
 {
@@ -102,7 +106,7 @@ Or configure it with an object (all fields are optional):
 ```
 
 - Compact mode is off when `compact` is omitted. An object enables it unless you set `enabled` to `false`.
-- `streamingPreview` defaults to `true`. Slate shows the header and at most one line of live output, status, or thinking. Set it to `false` to show only the header. File paths for saved output and truncation notices appear on completion or expansion. Native plugin views keep their own layout.
+- `streamingPreview` defaults to `false`. Set it to `true` to keep running tools separate and show up to one extra line of live output or thinking. Native plugin controls keep their own layout.
 
 Use `/ui-compact` (`on`, `off`, or no argument to toggle) to switch compact mode live in the current session without `/reload`.
 

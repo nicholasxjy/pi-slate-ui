@@ -15,7 +15,7 @@ import type { Component, TerminalColorMode, TuiMouseEvent } from "@earendil-work
 import { activityPhase, toolActivityColor, ToolRailAnimation } from "./activity-rail.ts";
 import { DEFAULT_COMPACT_CONFIG, type CompactConfig } from "./compact.ts";
 import { highlightCommand } from "./shell-highlight.ts";
-import { isInlineImageRow, NativeToolBody } from "./tool-body.ts";
+import { hasPluginAlert, isInlineImageRow, isPassivePluginText, NativeToolBody } from "./tool-body.ts";
 
 const PREVIEW_CHARS = 4096;
 const TITLE_CHARS = 512;
@@ -1547,6 +1547,10 @@ class ToolRows implements Component {
 	nativeBody?: NativeToolBody;
 	private nativeBounds?: { x: number; y: number; width: number; lines: readonly string[] };
 
+	get nativeFolded(): boolean {
+		return !this.blocks.some(block => block.native);
+	}
+
 	update(
 		theme: Theme,
 		blocks: Block[],
@@ -1791,7 +1795,8 @@ function rows(
 	blocks: Block[],
 	fullscreen: boolean,
 	hasRail: boolean,
-	{ separateResult = false, suppressSeparator = false, frameColor = statusColor(context), nativeBody, codemodeCache, requestFrame }: {
+	{ separateResult = false, suppressSeparator = false, quiet = false, frameColor = statusColor(context), nativeBody, codemodeCache, requestFrame }: {
+		quiet?: boolean;
 		separateResult?: boolean;
 		suppressSeparator?: boolean;
 		frameColor?: ThemeColor;
@@ -1805,7 +1810,7 @@ function rows(
 	const key = context.keyText("app.tools.expand");
 	const frame = fullscreen && hasRail ? frameColor : undefined;
 	let activity: ToolActivity | undefined;
-	if (context.isPartial && !context.isError) {
+	if (!quiet && context.isPartial && !context.isError) {
 		activity = toolActivities.get(context.state);
 		if (!activity) {
 			activity = { callHeight: 0, requestFrame };
@@ -1957,6 +1962,27 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 	return subject ? { text: `${label} · ${subject}`, verb: label } : { text: `Call ${label}`, verb: "Call" };
 }
 
+/** Keep unannotated commands, queries and prompts in the expanded view. */
+export function compactToolLabel(name: string, input: unknown, running: boolean): string {
+	const args = fields(input);
+	const action = fileActions.get(name);
+	if (action) {
+		const file = terminalText(string(args.path) || string(args.file_path));
+		if (name === "read" && basename(file) === "SKILL.md") return singleLine(headline(name, { path: file }, "").text);
+		const target = basename(file) || (name === "ls" ? "." : "");
+		return singleLine(target ? `${action} ${target}` : action);
+	}
+	const summary = toolStepSummary(name, args);
+	if (commandShells.has(name)) {
+		const verb = name === "bg_run" ? "Background" : running ? "Running" : "Ran";
+		return `${verb} ${summary || "shell command"}`;
+	}
+	if (name === "codemode") return summary ? `Code Mode · ${summary}` : "Code Mode";
+	if (name === "bg_status" || name === "bg_kill") return singleLine(headline(name, args, "").text);
+	const label = queryActions.get(name) ?? agentActions.get(name) ?? headline(name, {}, "").text;
+	return singleLine(label);
+}
+
 export function countDiffChanges(diff: string): { added: number; removed: number } {
 	let added = 0;
 	let removed = 0;
@@ -1997,23 +2023,27 @@ function buildCallHeader(
 	context: Context,
 	folded = false,
 	summary?: ToolSummary,
+	compact = false,
 ): HeaderSpan[] {
 	const running = toolRunning(context);
-	const info = headline(name, args, context.cwd, running ? "Running" : context.isPartial ? "Run" : "Ran");
+	const info = compact ? undefined : headline(name, args, context.cwd, running ? "Running" : context.isPartial ? "Run" : "Ran");
 	const time = context.durationMs;
 	const suffix = time !== undefined && (time >= 1000 || name === "codemode") ? ` · ${duration(time)}` : "";
 	const effectiveError = context.isError || summary?.agentFailed === true;
 	const glyph = effectiveError ? "✗ " : running ? "▸ " : context.isPartial ? "◇ " : "✓ ";
 
-	const text = singleLine(info.text);
-	const verb = info.verb;
+	const text = info ? singleLine(info.text) : compactToolLabel(name, args, context.isPartial);
+	const verb = info?.verb ?? text;
 	const rest = text.slice(verb.length);
 
+	if (compact && context.isPartial) {
+		return [{ text: glyph, color: "accent" }, { text, color: "muted" }];
+	}
 	if (folded) {
-		const checkColor: ThemeColor = name === "edit" || name === "write" ? "success" : "dim";
+		const checkColor: ThemeColor = !compact && (name === "edit" || name === "write") ? "success" : "dim";
 		const spans: HeaderSpan[] = [
 			{ text: glyph, color: checkColor },
-			{ text: verb, color: "muted" },
+			{ text: verb, color: compact ? "dim" : "muted" },
 		];
 		if (rest) spans.push({ text: rest, color: "muted" });
 		if (name === "write") {
@@ -2039,7 +2069,7 @@ function buildCallHeader(
 			spans.push({ text: " · ", color: "dim" });
 			spans.push({ text: summary.agentBadge.text, color: summary.agentBadge.color });
 		}
-		if (suffix) spans.push({ text: suffix, color: "dim" });
+		if (!compact && suffix) spans.push({ text: suffix, color: "dim" });
 		return spans;
 	}
 
@@ -2064,7 +2094,7 @@ function buildCallHeader(
 		{ text: verb, color: verbColor, bold: true },
 	];
 
-	if (info.path && !effectiveError && rest.startsWith(` ${info.path}`)) {
+	if (info?.path && !effectiveError && rest.startsWith(` ${info.path}`)) {
 		spans.push({ text: " ", color: "toolTitle" });
 		spans.push({ text: info.path, color: "mdCode" });
 		const tail = rest.slice(1 + info.path.length) + suffix;
@@ -2627,12 +2657,13 @@ function renderers(
 			}
 			const buildCall = (summary: ToolSummary | undefined, reuse?: Component) => {
 				const effectiveFailed = context.isError || summary?.agentFailed === true;
-				const folded = !context.expanded && !context.isPartial && !effectiveFailed && !hasNativeUi;
+				const quiet = isCompact && !context.expanded && !effectiveFailed;
+				const folded = !context.expanded && !context.isPartial && !effectiveFailed && (!hasNativeUi || quiet);
 				// Custom call renderers control which arguments are safe to display.
-				const header = buildCallHeader(name, body ? {} : args, theme, context, folded, summary);
+				const header = buildCallHeader(name, body ? {} : args, theme, context, folded, summary, quiet);
 				const blocks = [block(header.map((s) => s.text).join(""), "toolTitle", { header })];
 				if (body) {
-					blocks.push(block("", "toolOutput", { native: body, rail: "borderMuted" }));
+					if (!quiet || !isPassivePluginText(body.component)) blocks.push(block("", "toolOutput", { native: body, rail: "borderMuted" }));
 				} else if (shell && args.command && !folded) {
 					if (!(isCompact && context.isPartial && !context.expanded && !effectiveFailed)) {
 						const command = string(args.command);
@@ -2657,9 +2688,9 @@ function renderers(
 						blocks.push(preview(JSON.stringify(args, null, 2), "muted"));
 					}
 				}
-				const frameColor: ThemeColor = effectiveFailed ? "error" : context.isPartial ? "accent" : "borderMuted";
+				const frameColor: ThemeColor = effectiveFailed ? "error" : context.isPartial && !quiet ? "accent" : "borderMuted";
 				return rows(theme, reuse ? { ...context, lastComponent: reuse } : context, blocks, full, true, {
-					frameColor, nativeBody: body, requestFrame,
+					quiet, frameColor, nativeBody: body, requestFrame,
 				});
 			};
 			const component = buildCall(meta.summary);
@@ -2715,9 +2746,11 @@ function renderers(
 			const background = (framed || isPartial) && !(executionStyle && failed) ? "toolPendingBg" : undefined;
 			// Only the provider can draw its live workflow tree and foreground handoff hint.
 			const liveAgent = !failed && (status === "running" || (name === "SubagentWorkflow" && string(details.taskId)));
-			const body = nativeResult && (!agent || liveAgent) &&
-				renderNativeBody(context, ctx => nativeResult(result, { expanded, isPartial }, theme, ctx));
-			if (body) {
+			const body = nativeResult && (!agent || liveAgent)
+				? renderNativeBody(context, ctx => nativeResult(result, { expanded, isPartial }, theme, ctx)) : undefined;
+			const foldNative = body && isCompact && !expanded && !failed && !liveAgent &&
+				!hasPluginAlert(details) && isPassivePluginText(body.component);
+			if (body && !foldNative) {
 				const railColor: ThemeColor = failed ? "error" : isPartial ? "accent" : "borderMuted";
 				const blocks = [block("", color, { native: body, rail: agent ? railColor : "borderMuted", background })];
 				return rows(theme, context, blocks, framed, true, { separateResult: true, frameColor: railColor, nativeBody: body, requestFrame });
@@ -2737,12 +2770,12 @@ function renderers(
 					blocks.push(block("Output truncated by tool", "warning", { rail: "borderMuted" }));
 				}
 				return rows(theme, context, blocks, framed, true, {
-					separateResult: true, frameColor: "borderMuted", codemodeCache: undefined, requestFrame,
+					separateResult: true, frameColor: "borderMuted", nativeBody: body, requestFrame,
 				});
 			}
 			const compactLive = isCompact && isPartial && !expanded && !failed;
-			if (compactLive && !compactCfg.streamingPreview) {
-				return rows(theme, context, [], framed, true, { separateResult: true, requestFrame });
+			if (compactLive && (!compactCfg.streamingPreview || foldNative)) {
+				return rows(theme, context, [], framed, true, { separateResult: true, nativeBody: body, requestFrame });
 			}
 			const prevCodemode = context.lastComponent instanceof ToolRows ? context.lastComponent.codemodeCache : undefined;
 			const codemode = name === "codemode" ? codemodeCalls(details, expanded, isPartial, context.cwd, background, prevCodemode) : undefined;

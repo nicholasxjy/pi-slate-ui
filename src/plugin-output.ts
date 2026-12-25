@@ -1,8 +1,10 @@
-import { CustomMessageComponent } from "@earendil-works/pi-coding-agent";
+import { CustomMessageComponent, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, MouseRegion, Spacer, Text, sliceByColumn, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { componentPaddingX, isInlineImageRow } from "./tool-body.ts";
-import { toolRowLayout } from "./tools.ts";
+import { componentPaddingX, hasPluginAlert, isInlineImageRow, isPassivePluginText, isPluginAlertText } from "./tool-body.ts";
+import { singleLine, toolRowLayout } from "./tools.ts";
+
+export const WORK_ENTRY = "pi-slate-ui:work-duration";
 
 // Pi 1.8 mounts custom entries as Containers but does not export their class.
 export function isPluginRecord(component: Component): component is Container {
@@ -76,13 +78,28 @@ export function alignNotice(text: Text, fullscreen: () => boolean, pad: () => nu
 }
 
 /** Project current custom message and entry children, which Pi can replace between frames. */
-export function alignPluginRecord(record: Container, fullscreen: () => boolean): () => void {
+export function alignPluginRecord(record: Container, theme: Theme, fullscreen: () => boolean, compact: () => boolean): () => void {
 	const view = new Container();
 	const wrappers = new WeakMap<Component, PluginOutput>();
-	// SAFETY: Pi sets outputPad on both record types identified by isPluginRecord.
-	const pad = () => (record as unknown as { outputPad: number }).outputPad;
+	// Pi owns expansion for both record types, including Ctrl+O and restored entries.
+	const host = record as unknown as {
+		outputPad: number;
+		_expanded?: boolean;
+		setExpanded?(expanded: boolean): void;
+		entry?: { customType: string; data?: { aborted?: boolean } };
+		message?: { details?: unknown };
+		box?: Component;
+	};
+	const pad = () => host.outputPad;
+	let toggleRow = -1;
+	let preview: { source: readonly string[]; first: number; title: string } | undefined;
 	const { render, handleMouse } = record;
 	record.render = width => {
+		toggleRow = -1;
+		const enabled = compact();
+		const quiet = enabled && !host._expanded;
+		const work = host.entry?.customType === WORK_ENTRY;
+		if (quiet && work && !host.entry?.data?.aborted) return [];
 		view.children = record.children.map(child => {
 			if (child instanceof Spacer) return child;
 			let wrapper = wrappers.get(child);
@@ -92,8 +109,51 @@ export function alignPluginRecord(record: Container, fullscreen: () => boolean):
 			}
 			return wrapper;
 		});
-		return view.render(width);
+		const lines = view.render(width);
+		if (work || !enabled || !host.setExpanded || lines.length <= 2 ||
+			hasPluginAlert(host.entry?.data ?? host.message?.details)) return lines;
+
+		// Pi reuses the lines of unchanged children. Scan long plugin reports only once per layout.
+		if (preview?.source !== lines) {
+			const defaultBox = host.box && record.children.includes(host.box);
+			const canFold = defaultBox
+				? !lines.some(line => isInlineImageRow(line) || isPluginAlertText(line))
+				: record.children.every(child => child instanceof Spacer || isPassivePluginText(child));
+			let first = -1;
+			let title = "";
+			if (canFold) {
+				// Pi's default box starts with the plugin label, followed by its message.
+				for (let i = 0; i < lines.length; i++) {
+					const line = singleLine(lines[i]);
+					if (!line) continue;
+					if (first < 0) {
+						first = i;
+						title = line;
+						if (defaultBox) continue;
+					} else title += ` ${line}`;
+					break;
+				}
+			}
+			preview = { source: lines, first, title };
+		}
+		if (preview.first < 0) return lines;
+		toggleRow = quiet ? 1 : preview.first;
+		if (!quiet) return lines;
+		const margin = fullscreen() && width >= 12 ? "  " : "";
+		return ["", truncateToWidth(margin + theme.fg("dim", `› ${preview.title} …`), width, "…")];
 	};
-	record.handleMouse = event => view.handleMouse(event);
+	record.handleMouse = event => {
+		if (event.type === "click" && event.button === "left" && event.y === toggleRow) {
+			host.setExpanded?.(!host._expanded);
+			return {
+				handled: true,
+				target: {
+					component: record, originX: event.screenX - event.x, originY: event.screenY - event.y,
+					width: event.width, height: event.height,
+				},
+			};
+		}
+		return view.handleMouse(event);
+	};
 	return () => { record.render = render; record.handleMouse = handleMouse; };
 }

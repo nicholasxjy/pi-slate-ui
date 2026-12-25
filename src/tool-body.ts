@@ -1,4 +1,4 @@
-import { Container, sliceByColumn, truncateToWidth } from "@earendil-works/pi-tui";
+import { Container, sliceByColumn, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 
 // OSC can also start with C1 OSC (0x9D) and end with C1 ST (0x9C).
@@ -39,6 +39,24 @@ export function componentPaddingX(component: Component): number | undefined {
 		if (kind === "Text" || kind === "Markdown" || kind === "Box") return component.paddingX;
 	}
 	return undefined;
+}
+
+export function hasPluginAlert(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false;
+	const data = value as Record<string, unknown>;
+	return Boolean(data.isError || data.error || data.warning || data.status === "error" ||
+		data.status === "failed" || data.status === "warning" || data.status === "aborted" || data.status === "cancelled");
+}
+
+export function isPluginAlertText(text: string): boolean {
+	return /^[ \t]*(?:(?:warning|error|failed)\b|警告|错误|失败|[⚠✗])/im.test(stripTerminalSequences(text));
+}
+
+/** Only fold known text components, even when a plugin brings its own pi-tui copy. */
+export function isPassivePluginText(component: Component): boolean {
+	if (component.handleMouse || component.handleInput || "focused" in component) return false;
+	return componentPaddingX(component) !== undefined && "text" in component && typeof component.text === "string" &&
+		!isInlineImageRow(component.text) && !isPluginAlertText(component.text);
 }
 
 export function isInlineImageRow(line: string): boolean {

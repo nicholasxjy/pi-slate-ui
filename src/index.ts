@@ -9,6 +9,7 @@ import { parseCompactConfig, resolveCompactArg, type CompactConfig } from "./com
 import { SlateEditor } from "./editor.ts";
 import { watchGitDiff } from "./git-diff.ts";
 import { SessionHeader } from "./header.ts";
+import { WORK_ENTRY } from "./plugin-output.ts";
 import { projectPromptAttachments } from "./prompt-attachments.ts";
 import { installPromptDisplay } from "./prompt-display.ts";
 import { createSessionStats } from "./session-stats.ts";
@@ -20,7 +21,6 @@ import { ThinkingTimings, ThinkingTranscript } from "./thinking.ts";
 import { extractStreamingToolSummary, ThinkingHeadingScanner, ToolActivity } from "./tool-activity.ts";
 import { duration, markEmptyShellOutput, resolveToolRenderer, singleLine } from "./tools.ts";
 
-const WORK_ENTRY = "pi-slate-ui:work-duration";
 const DEFAULT_THEMES = new Set([undefined, "system", "dark", "light"]);
 const THEME_PATHS = themeNames.map((name) => fileURLToPath(new URL(`../themes/${name}.json`, import.meta.url)));
 

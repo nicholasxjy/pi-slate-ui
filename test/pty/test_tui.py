@@ -2314,22 +2314,21 @@ def verify_compact_grouping(term):
     term.key("Enter")
     screen = term.wait(
         "compact grouping settled",
-        lambda s: "PTY compact grouping finished" in s and "Worked for" in s and "cg-oops" in s,
+        lambda s: "PTY compact grouping finished" in s and "Worked for" not in s and "cg-oops" in s,
     )
-    assert "│ ✓ Explored" in screen, screen
-    assert "│ ✓ Edited 2 files" in screen, screen
-    assert "+3 -2" in screen, screen
+    assert screen.count("│ ✓ 6 tool calls · 2 files changed +3 -2") == 1, screen
+    assert "sample.txt" not in screen and "◇ Thought" not in screen, screen
     assert "┃ ✗ Ran Verify fail" in screen, screen
     assert "Command exited with code 2" in screen, screen
     assert "│ ✓ Read 2 files" in screen, screen
     assert "cg-thought-marker" not in screen, screen
 
-    # Click the Explored group row -> expands header + folded Thought + 4 explore members
-    row, line = next((i, l) for i, l in enumerate(screen.splitlines(), 1) if "│ ✓ Explored" in l)
-    term.click(line.index("Explored") + 2, row)
+    # Click the 6 tool calls group row -> expands header + folded Thought + 4 exploration steps and 2 edits
+    row, line = next((i, l) for i, l in enumerate(screen.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    term.click(line.index("6 tool calls") + 2, row)
     expanded = term.wait(
         "compact group expanded by mouse click",
-        lambda s: "│ ▾ Explored" in s and "◇ Thought" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s,
+        lambda s: "│ ▾ 6 tool calls" in s and "◇ Thought" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s,
     )
 
     # Click Read sample.txt inside the expanded group -> expands that member individually
@@ -2337,118 +2336,151 @@ def verify_compact_grouping(term):
     term.click(l_read.index("Read") + 2, r_read)
     term.wait("member expanded inside compact group", lambda s: "pty-read-output" in s)
 
-    # Click ▾ Explored header -> re-collapses entire group including expanded member
+    # Click ▾ 6 tool calls header -> re-collapses entire group including expanded member
     screen_now = term.screen()
-    r_hdr, l_hdr = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ▾ Explored" in l)
-    term.click(l_hdr.index("Explored") + 2, r_hdr)
+    r_hdr, l_hdr = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ▾ 6 tool calls" in l)
+    term.click(l_hdr.index("6 tool calls") + 2, r_hdr)
     term.wait(
         "compact group collapsed by header click",
-        lambda s: "│ ✓ Explored" in s and "│ ▾ Explored" not in s and "pty-read-output" not in s,
+        lambda s: "│ ✓ 6 tool calls" in s and "│ ▾ 6 tool calls" not in s and "pty-read-output" not in s,
     )
 
-    # Click Edited 2 files -> expand FIRST member Edit sample.txt -> verify ▾ header stays -> collapse all
+    # Click 6 tool calls -> expand Edit sample.txt -> verify ▾ header stays -> collapse all
     screen_now = term.screen()
-    r_ed, l_ed = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✓ Edited 2 files" in l)
-    term.click(l_ed.index("Edited") + 2, r_ed)
+    r_ed, l_ed = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    term.click(l_ed.index("6 tool calls") + 2, r_ed)
     ed_expanded = term.wait(
         "edited group expanded by mouse click",
-        lambda s: "│ ▾ Edited 2 files" in s and "│ ✓ Edit sample.txt" in s and "│ ✓ Edit nested.txt" in s,
+        lambda s: "│ ▾ 6 tool calls" in s and "│ ✓ Edit sample.txt" in s and "│ ✓ Edit nested.txt" in s,
     )
     r_first, l_first = next((i, l) for i, l in enumerate(ed_expanded.splitlines(), 1) if "│ ✓ Edit sample.txt" in l)
     term.click(l_first.index("Edit") + 2, r_first)
     first_expanded = term.wait(
         "first edit member expanded while group header stays",
-        lambda s: "│ ▾ Edited 2 files" in s and "pty-read-edited" in s,
+        lambda s: "│ ▾ 6 tool calls" in s and "pty-read-edited" in s,
     )
-    r_ed_hdr, l_ed_hdr = next((i, l) for i, l in enumerate(first_expanded.splitlines(), 1) if "│ ▾ Edited 2 files" in l)
-    term.click(l_ed_hdr.index("Edited") + 2, r_ed_hdr)
+    r_ed_hdr, l_ed_hdr = next((i, l) for i, l in enumerate(first_expanded.splitlines(), 1) if "│ ▾ 6 tool calls" in l)
+    term.click(l_ed_hdr.index("6 tool calls") + 2, r_ed_hdr)
     term.wait(
         "edited group collapsed by header click",
-        lambda s: "│ ✓ Edited 2 files" in s and "│ ▾ Edited 2 files" not in s and "pty-read-edited" not in s,
+        lambda s: "│ ✓ 6 tool calls" in s and "│ ▾ 6 tool calls" not in s and "pty-read-edited" not in s,
     )
 
     # Fix 2: independently expanded Thought (Ctrl+E) must stay outside adjacent group
     term.key("C-e")
     indep_exp = term.wait("independent thought expanded", lambda s: "cg-thought-marker" in s)
-    r_exp_i, l_exp_i = next((i, l) for i, l in enumerate(indep_exp.splitlines(), 1) if "│ ✓ Explored" in l)
-    term.click(l_exp_i.index("Explored") + 2, r_exp_i)
-    indep_grp = term.wait("explored expanded below independent thought", lambda s: "│ ▾ Explored" in s and "cg-thought-marker" in s)
+    r_exp_i, l_exp_i = next((i, l) for i, l in enumerate(indep_exp.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    term.click(l_exp_i.index("6 tool calls") + 2, r_exp_i)
+    indep_grp = term.wait("group expanded below independent thought", lambda s: "│ ▾ 6 tool calls" in s and "cg-thought-marker" in s)
     indep_lines = indep_grp.splitlines()
-    assert next(i for i, l in enumerate(indep_lines) if "cg-thought-marker" in l) < next(i for i, l in enumerate(indep_lines) if "│ ▾ Explored" in l), indep_grp
+    assert next(i for i, l in enumerate(indep_lines) if "cg-thought-marker" in l) < next(i for i, l in enumerate(indep_lines) if "│ ▾ 6 tool calls" in l), indep_grp
     time.sleep(0.65)
-    r_hdr_i, l_hdr_i = next((i, l) for i, l in enumerate(indep_lines, 1) if "│ ▾ Explored" in l)
-    term.click(l_hdr_i.index("Explored") + 2, r_hdr_i)
-    term.wait("independent thought stays visible after group collapse", lambda s: "│ ✓ Explored" in s and "cg-thought-marker" in s)
+    r_hdr_i, l_hdr_i = next((i, l) for i, l in enumerate(indep_lines, 1) if "│ ▾ 6 tool calls" in l)
+    term.click(l_hdr_i.index("6 tool calls") + 2, r_hdr_i)
+    term.wait("independent thought stays visible after group collapse", lambda s: "│ ✓ 6 tool calls" in s and "cg-thought-marker" in s)
     term.key("C-e")
     term.wait("independent thought collapsed", lambda s: "cg-thought-marker" not in s)
 
     # Fix 3: manual group expand followed by global Ctrl+O breaks ALL groups including manually expanded ones
     screen_now = term.screen()
-    r_ed_g, l_ed_g = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✓ Edited 2 files" in l)
-    term.click(l_ed_g.index("Edited") + 2, r_ed_g)
-    term.wait("edited group manually expanded before Ctrl+O", lambda s: "│ ▾ Edited 2 files" in s)
+    r_ed_g, l_ed_g = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    term.click(l_ed_g.index("6 tool calls") + 2, r_ed_g)
+    term.wait("edited group manually expanded before Ctrl+O", lambda s: "│ ▾ 6 tool calls" in s)
     term.key("C-o")
-    ctrl_o_exp = term.wait("Ctrl+O global expand breaks all groups", lambda s: "Tool output: expanded" in s and "│ ▾ Edited 2 files" not in s)
-    assert "│ ✓ Explored" not in ctrl_o_exp and "│ ▾ Explored" not in ctrl_o_exp, ctrl_o_exp
+    ctrl_o_exp = term.wait("Ctrl+O global expand breaks all groups", lambda s: "Tool output: expanded" in s and "│ ▾ 6 tool calls" not in s)
+    assert "│ ✓ 6 tool calls" not in ctrl_o_exp and "│ ▾ 6 tool calls" not in ctrl_o_exp, ctrl_o_exp
     term.key("C-o")
-    term.wait("Ctrl+O global collapse restores groups", lambda s: "│ ✓ Edited 2 files" in s and "│ ✓ Explored" in s)
+    term.wait("Ctrl+O global collapse restores groups", lambda s: "│ ✓ 6 tool calls" in s and "2 files changed" in s)
 
     # Narrow 80x24 breakpoint keeps groups readable without overflow
     term.resize(80, 24)
-    narrow = term.wait("compact 80x24 resize", lambda s: "│ ✓ Explored" in s and "PTY compact grouping finished" in s)
+    narrow = term.wait("compact 80x24 resize", lambda s: "│ ✓ 6 tool calls" in s and "PTY compact grouping finished" in s)
     assert all(len(line) <= 80 for line in narrow.splitlines())
     term.resize(WIDE, HEIGHT)
-    term.wait("compact wide restore", lambda s: "│ ✓ Explored" in s and "│ ✓ Edited 2 files" in s)
+    term.wait("compact wide restore", lambda s: "│ ✓ 6 tool calls" in s and "2 files changed" in s)
 
     # Switch light theme and verify group survives cleanly
     term.type("/ui-theme light")
     term.key("Enter")
-    term.wait("compact light theme", lambda s: "│ ✓ Explored" in s and "│ ✓ Edited 2 files" in s)
+    term.wait("compact light theme", lambda s: "│ ✓ 6 tool calls" in s and "2 files changed" in s)
 
     # Live /ui-compact off / on without /reload
     term.type("/ui-compact off")
     term.key("Enter")
-    term.wait("compact off ungroups live", lambda s: "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and "│ ✓ Explored" not in s)
+    term.wait("compact off ungroups live", lambda s: "Worked for" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and "│ ✓ 6 tool calls" not in s)
     term.type("/ui-compact on")
     term.key("Enter")
-    term.wait("compact on re-groups live", lambda s: "│ ✓ Explored" in s and "│ ✓ Edited 2 files" in s and "│ ✓ Read 2 files" in s)
+    term.wait("compact on re-groups live", lambda s: "│ ✓ 6 tool calls" in s and "2 files changed" in s and "│ ✓ Read 2 files" in s)
 
     # /reload preserves single grouped rows with no duplicate rows or broken click handlers
     term.type("/reload")
     term.key("Enter")
-    reloaded = term.wait("compact after reload", lambda s: "│ ✓ Explored" in s and "PTY compact grouping finished" in s)
-    assert reloaded.count("│ ✓ Explored") == 1, reloaded
-    r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if "│ ✓ Explored" in l)
-    term.click(l_exp.index("Explored") + 2, r_exp)
-    term.wait("compact click works after reload", lambda s: "│ ▾ Explored" in s)
+    reloaded = term.wait("compact after reload", lambda s: "Reloaded" in s and "│ ✓ 6 tool calls" in s and "PTY compact grouping finished" in s)
+    assert reloaded.count("│ ✓ 6 tool calls") == 1, reloaded
+    r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    term.click(l_exp.index("6 tool calls") + 2, r_exp)
+    term.wait("compact click works after reload", lambda s: "│ ▾ 6 tool calls" in s)
     time.sleep(0.65)
-    term.click(l_exp.index("Explored") + 2, r_exp)
-    term.wait("compact collapses after reload", lambda s: "│ ✓ Explored" in s and "│ ▾ Explored" not in s)
+    term.click(l_exp.index("6 tool calls") + 2, r_exp)
+    term.wait("compact collapses after reload", lambda s: "│ ✓ 6 tool calls" in s and "│ ▾ 6 tool calls" not in s)
 
     # Fix 1: clicking a historical group must NOT redirect Ctrl+E away from latest Thought
     (term.workspace / "title-thinking.done").write_text("", encoding="utf-8")
     term.type("PTY title thinking")
     term.key("Enter")
-    term.wait("second turn with latest thinking settled", lambda s: "PTY fixture finished" in s and "Worked for" in s)
+    term.wait("second turn with latest thinking settled", lambda s: "PTY fixture finished" in s and "Worked for" not in s)
     term.key("C-e")
     term.wait("first Ctrl+E expands latest thought", lambda s: "Analyzing configuration" in s)
     term.key("C-e")
     term.wait("second Ctrl+E collapses latest thought", lambda s: "Analyzing configuration" not in s)
     hist_screen = term.screen()
-    r_hist, l_hist = next((i, l) for i, l in enumerate(hist_screen.splitlines(), 1) if "│ ✓ Explored" in l)
-    col_hist = l_hist.index("Explored") + 2
+    r_hist, l_hist = next((i, l) for i, l in enumerate(hist_screen.splitlines(), 1) if "│ ✓ 6 tool calls" in l)
+    col_hist = l_hist.index("6 tool calls") + 2
     time.sleep(0.65)
     term.click(col_hist, r_hist)
-    term.wait("historical group expanded", lambda s: "│ ▾ Explored" in s)
+    term.wait("historical group expanded", lambda s: "│ ▾ 6 tool calls" in s)
     time.sleep(0.65)
     term.click(col_hist, r_hist)
-    term.wait("historical group collapsed", lambda s: "│ ✓ Explored" in s and "│ ▾ Explored" not in s)
+    term.wait("historical group collapsed", lambda s: "│ ✓ 6 tool calls" in s and "│ ▾ 6 tool calls" not in s)
     term.key("C-e")
     after_ctrl_e = term.wait("Ctrl+E still expands latest thought", lambda s: "Analyzing configuration" in s)
     assert "cg-thought-marker" not in after_ctrl_e, after_ctrl_e
     term.key("C-e")
     term.wait("latest thought collapsed again", lambda s: "Analyzing configuration" not in s)
-    print("PASS compact semantic-phase grouping, thought folding, two-level mouse click, error breakout, theme, toggle, and reload", flush=True)
+    term.type("PTY exercise plugin transcript")
+    term.key("Enter")
+    plugins = term.wait("native plugin calls fold alongside shell", lambda s: (
+        "│ ✓ 3 tool calls" in s and s.count("PTY fixture finished") >= 2
+    ))
+    assert "pty-tool-plain" not in plugins and "PTY transcript padded" not in plugins, plugins
+    term.key("C-o")
+    term.wait("global expansion restores native plugin results", lambda s: (
+        "pty-tool-padded-expanded" in s and "pty-tool-plain-expanded" in s
+    ))
+    term.key("C-o")
+    term.wait("plugin group restored", lambda s: "│ ✓ 3 tool calls" in s and "pty-tool-plain" not in s)
+
+    term.type("/pty-transcript")
+    term.key("Enter")
+    records = term.wait("compact plugin notices and summaries", lambda s: (
+        "pty-message-padded-start …" in s and "pty-entry-plain-start …" in s
+    ))
+    assert "Warning: pty-plugin-warning" in records and "Error: pty-plugin-error" in records, records
+    assert "pty-entry-plain-end" not in records and "pty-message-padded-end" not in records, records
+    row, line = next((i, l) for i, l in enumerate(records.splitlines(), 1) if "pty-entry-plain-start" in l)
+    term.click(line.index("pty-entry-plain-start") + 2, row)
+    term.wait("individual plugin entry expands", lambda s: "pty-entry-plain-end" in s)
+    term.type("/new")
+    term.key("Enter")
+    wait_for_welcome(term)
+    term.type("/resume")
+    term.key("Enter")
+    term.wait("compact session listed", lambda s: "Resume Session" in s and SESSION_NAME in s)
+    term.key("Enter")
+    restored = term.wait("compact session restored", lambda s: "Resumed session" in s and "│ ✓ 3 tool calls" in s)
+    assert restored.count("│ ✓ 3 tool calls") == 1 and "pty-tool-plain" not in restored, restored
+    assert restored.count("pty-entry-plain-start") == 1 and "pty-entry-plain-end" not in restored, restored
+    print("PASS compact mixed tools, native plugins, thinking, mouse, error, theme, toggle, reload and resume", flush=True)
 
 
 def main():
@@ -2483,7 +2515,7 @@ def main():
         verify_titles(pi, tmux)
         return
     if args.scenario == "compact":
-        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True) as term:
+        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True) as term:
             verify_compact_grouping(term)
         return
     if args.scenario == "skill":
@@ -2529,7 +2561,7 @@ def main():
         verify_reasoning(term)
     with terminal(pi, tmux, EXTENSION, reasoning=True, mode="regular") as term:
         verify_regular_reasoning(term)
-    with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True) as term:
+    with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True) as term:
         verify_compact_grouping(term)
 
 

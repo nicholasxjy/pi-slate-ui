@@ -5,19 +5,19 @@ export interface CompactConfig {
 
 export const DEFAULT_COMPACT_CONFIG: CompactConfig = {
 	enabled: false,
-	streamingPreview: true,
+	streamingPreview: false,
 };
 
 export function parseCompactConfig(raw: unknown): CompactConfig {
 	if (raw === undefined || raw === false) return { ...DEFAULT_COMPACT_CONFIG };
-	if (raw === true) return { enabled: true, streamingPreview: true };
+	if (raw === true) return { ...DEFAULT_COMPACT_CONFIG, enabled: true };
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
 		return { ...DEFAULT_COMPACT_CONFIG };
 	}
 	const obj = raw as Record<string, unknown>;
 	return {
-		enabled: obj.enabled === false ? false : true,
-		streamingPreview: obj.streamingPreview === false ? false : true,
+		enabled: obj.enabled !== false,
+		streamingPreview: obj.streamingPreview === true,
 	};
 }
 

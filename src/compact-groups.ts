@@ -1,18 +1,14 @@
-import { basename, dirname, sep } from "node:path";
 import { AssistantMessageComponent, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { countDiffChanges, duration, singleLine, terminalText, toolStepSummary } from "./tools.ts";
-
-export type CompactPhase = "explore" | "mutate" | "exec";
+import { hasPluginAlert } from "./tool-body.ts";
+import { compactToolLabel, countDiffChanges } from "./tools.ts";
 
 export interface ExpandedGroupState {
 	ownedThoughts: Set<AssistantMessageComponent>;
 }
 
 export interface CompactGroup {
-	phase: CompactPhase;
-	firstTool: ToolExecutionComponent;
 	members: Component[];
 	tools: ToolExecutionComponent[];
 	thoughts: AssistantMessageComponent[];
@@ -27,6 +23,7 @@ export interface CompactMemberRole {
 }
 
 export interface CompactGroupOptions {
+	groupRunning: () => boolean;
 	isEmptyAssistant: (component: Component) => boolean;
 	isThoughtOnlyCandidate: (component: Component) => boolean;
 	isThoughtOnlyCollapsed: (component: Component) => boolean;
@@ -45,14 +42,13 @@ const EXEC_TOOLS = new Set(["bash", "powershell", "bg_run", "codemode"]);
 interface ToolInternals {
 	toolName?: string;
 	args?: unknown;
-	cwd?: string;
 	isPartial?: boolean;
 	expanded?: boolean;
 	hideComponent?: boolean;
-	result?: { isError?: boolean; details?: unknown; durationMs?: number; content?: unknown[] };
+	result?: { isError?: boolean; details?: unknown; content?: unknown[] };
 	imageComponents?: unknown[];
-	callRendererComponent?: { nativeBody?: unknown };
-	resultRendererComponent?: { nativeBody?: unknown };
+	callRendererComponent?: { nativeBody?: unknown; nativeFolded?: boolean };
+	resultRendererComponent?: { nativeBody?: unknown; nativeFolded?: boolean };
 	getRenderShell?: () => string;
 }
 
@@ -76,23 +72,11 @@ function rawToolPath(tool: ToolExecutionComponent, defaultDot = false): string {
 	return raw || (defaultDot ? "." : "");
 }
 
-export function toolCompactPhase(toolName: string, args: unknown): CompactPhase | undefined {
-	if (EXPLORE_TOOLS.has(toolName)) {
-		if (toolName === "read") {
-			const record = asRecord(args);
-			const file = asString(record.path) || asString(record.file_path);
-			// Check raw full path so >512-char directories never hide a SKILL.md filename.
-			if (file && basename(file) === "SKILL.md") return undefined;
-		}
-		return "explore";
-	}
-	if (MUTATE_TOOLS.has(toolName)) return "mutate";
-	if (EXEC_TOOLS.has(toolName)) return "exec";
-	return undefined;
-}
-
 function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolInternals["result"]>): boolean {
 	const details = asRecord(result.details);
+	if (toolName === "Agent" && details.status && details.status !== "completed") return true;
+	if (toolName === "SubagentWorkflow" && details.taskId) return true;
+	if (hasPluginAlert(details)) return true;
 	if (Boolean(asRecord(details.truncation).truncated)) return true;
 	if (Boolean(asString(details.fullOutputPath))) return true;
 	if (Boolean(asString(details.fullOutputError))) return true;
@@ -113,33 +97,20 @@ function hasToolResultWarningOrMedia(toolName: string, result: NonNullable<ToolI
 	return false;
 }
 
-function isBaseEligibleTool(component: Component): ToolExecutionComponent | undefined {
+function eligibleTool(component: Component, groupRunning: boolean, options: CompactGroupOptions): ToolExecutionComponent | undefined {
 	if (!(component instanceof ToolExecutionComponent)) return undefined;
 	const host = toolInternals(component);
-	const toolName = host.toolName ?? "";
-	if (!toolCompactPhase(toolName, host.args)) return undefined;
-	if (host.isPartial || !host.result || host.result.isError || host.hideComponent) return undefined;
-	if (host.imageComponents && host.imageComponents.length > 0) return undefined;
-	if (hasToolResultWarningOrMedia(toolName, host.result)) return undefined;
-	if (typeof host.getRenderShell === "function" && host.getRenderShell() !== "self") return undefined;
-	if (host.callRendererComponent?.nativeBody || host.resultRendererComponent?.nativeBody) return undefined;
+	if (host.hideComponent || host.result?.isError) return undefined;
+	if (host.isPartial ? !groupRunning : !host.result) return undefined;
+	if (host.imageComponents?.length) return undefined;
+	if (host.result && hasToolResultWarningOrMedia(host.toolName ?? "", host.result)) return undefined;
+	if (host.getRenderShell?.() !== "self") return undefined;
+	// Opening a plugin member reveals its native body. Keep the parent header available to close it.
+	if (host.expanded && options.getExpandedState(component)) return component;
+	for (const renderer of [host.callRendererComponent, host.resultRendererComponent]) {
+		if (renderer?.nativeBody && !renderer.nativeFolded) return undefined;
+	}
 	return component;
-}
-
-export function isEligibleCompactTool(component: Component): boolean {
-	const tool = isBaseEligibleTool(component);
-	if (!tool) return false;
-	return !toolInternals(tool).expanded;
-}
-
-interface CandidateRun {
-	phase: CompactPhase;
-	firstTool: ToolExecutionComponent;
-	members: Component[];
-	tools: ToolExecutionComponent[];
-	thoughts: AssistantMessageComponent[];
-	expanded: boolean;
-	expandedState?: ExpandedGroupState;
 }
 
 export function computeCompactGroups(
@@ -150,28 +121,29 @@ export function computeCompactGroups(
 	const groups: CompactGroup[] = [];
 	const memberToGroup = new Map<Component, CompactGroup>();
 
-	let run: CandidateRun | undefined;
+	const groupRunning = options.groupRunning();
+	let run: CompactGroup | undefined;
 	let pendingThoughts: AssistantMessageComponent[] = [];
 
 	const flushRun = () => {
 		if (!run) return;
-		if (run.tools.length >= 2) {
-			const group: CompactGroup = {
-				phase: run.phase,
-				firstTool: run.firstTool,
-				members: run.members,
-				tools: run.tools,
-				thoughts: run.thoughts,
-				expanded: run.expanded,
-				expandedState: run.expandedState,
-			};
-			groups.push(group);
-			for (const member of group.members) memberToGroup.set(member, group);
+		// Keep trailing thoughts with the work they describe, up to the next visible message.
+		let absorbed = 0;
+		for (const thought of pendingThoughts) {
+			if (!options.isThoughtOnlyCollapsed(thought) && !run.expandedState?.ownedThoughts.has(thought)) break;
+			run.members.push(thought);
+			run.thoughts.push(thought);
+			absorbed++;
+		}
+		if (absorbed) pendingThoughts.splice(0, absorbed);
+		if (run.members.length >= 2) {
+			groups.push(run);
+			for (const member of run.members) memberToGroup.set(member, run);
 		}
 		run = undefined;
 	};
 
-	const startRun = (phase: CompactPhase, tool: ToolExecutionComponent, expandedState: ExpandedGroupState | undefined) => {
+	const startRun = (tool: ToolExecutionComponent, expandedState: ExpandedGroupState | undefined) => {
 		// Absorb only trailing contiguous thoughts that are either collapsed OR already owned
 		// by this expanded group. Independently expanded/selected thoughts stay outside.
 		let split = pendingThoughts.length;
@@ -188,8 +160,6 @@ export function computeCompactGroups(
 		const thoughts: AssistantMessageComponent[] = [...leading];
 		pendingThoughts = [];
 		run = {
-			phase,
-			firstTool: tool,
 			members,
 			tools: [tool],
 			thoughts,
@@ -207,14 +177,13 @@ export function computeCompactGroups(
 			continue;
 		}
 
-		const baseTool = isBaseEligibleTool(child);
+		const baseTool = eligibleTool(child, groupRunning, options);
 		if (baseTool) {
 			const host = toolInternals(baseTool);
-			const phase = toolCompactPhase(host.toolName ?? "", host.args)!;
 			const isExpanded = Boolean(host.expanded);
 			const toolExpandedState = options.getExpandedState(baseTool);
 
-			if (run && run.phase === phase) {
+			if (run) {
 				const canJoinTool = !isExpanded || run.expanded || toolExpandedState !== undefined;
 				const thoughtsAllowed = pendingThoughts.every(t =>
 					options.isThoughtOnlyCollapsed(t) ||
@@ -245,7 +214,7 @@ export function computeCompactGroups(
 			// Not continuing the current run.
 			flushRun();
 			if (!isExpanded || toolExpandedState !== undefined) {
-				startRun(phase, baseTool, toolExpandedState);
+				startRun(baseTool, toolExpandedState);
 				continue;
 			}
 			// Ctrl+O / standalone expanded tool cannot start a new collapsed group.
@@ -280,216 +249,64 @@ export function computeCompactGroups(
 	return { roles, groups };
 }
 
-function disambiguatePaths(rawPaths: string[]): { count: number; labels: string[] } {
-	// Deduplicate strictly on exact raw strings (no 512-char truncation or trimming).
-	const unique: string[] = [];
-	const seen = new Set<string>();
-	for (const raw of rawPaths) {
-		if (!raw || seen.has(raw)) continue;
-		seen.add(raw);
-		unique.push(raw);
-	}
-	const parsed = unique.map(raw => {
-		const clean = terminalText(raw);
-		const base = basename(clean) || clean;
-		const parent = basename(dirname(clean));
-		const displayBase = singleLine(base) || singleLine(clean);
-		const displayParent = parent && parent !== "." && parent !== sep ? singleLine(parent) : "";
-		return { displayBase, displayParent, clean };
-	});
-	const baseCounts = new Map<string, number>();
-	for (const entry of parsed) {
-		if (!entry.displayBase) continue;
-		baseCounts.set(entry.displayBase, (baseCounts.get(entry.displayBase) ?? 0) + 1);
-	}
-	const labels = parsed.map(entry => {
-		if (!entry.displayBase) return singleLine(entry.clean);
-		if ((baseCounts.get(entry.displayBase) ?? 0) <= 1) return entry.displayBase;
-		return entry.displayParent ? singleLine(`${entry.displayParent}/${entry.displayBase}`) : entry.displayBase;
-	});
-	return { count: unique.length, labels };
+function countLabel(count: number, noun: string): string {
+	return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function dedupeRawLabels(rawItems: string[]): string[] {
-	const unique: string[] = [];
-	const seen = new Set<string>();
-	for (const raw of rawItems) {
-		if (!raw || seen.has(raw)) continue;
-		seen.add(raw);
-		const label = singleLine(raw);
-		if (label) unique.push(label);
-	}
-	return unique;
-}
-
-function rawTargetLabel(tool: ToolExecutionComponent): string {
-	const host = toolInternals(tool);
-	const args = asRecord(host.args);
-	const name = host.toolName ?? "";
-	const file = rawToolPath(tool, name === "ls");
-	if (file) return file;
-	if (SEARCH_TOOLS.has(name)) {
-		const query = asString(args.pattern) || asString(args.query);
-		if (query) return query;
-		const glob = asString(args.glob);
-		if (glob) return glob;
-	}
-	return "";
-}
-
-function toolExecSummary(tool: ToolExecutionComponent): string {
-	const host = toolInternals(tool);
-	const name = host.toolName ?? "";
-	const args = asRecord(host.args);
-	const explicit = toolStepSummary(name, args);
-	if (explicit) return singleLine(explicit);
-	if (name === "codemode") return "Code Mode";
-	const cmd = asString(args.command);
-	const first = cmd.slice(0, 128).trimStart().split(/\r?\n/, 1)[0];
-	return singleLine(first) || "command";
-}
-
-function summarizeGroup(group: CompactGroup): {
-	primary: string;
-	detailItems: string[];
-	maxDetailItems: number;
-	added: number;
-	removed: number;
-	durationText: string;
-} {
-	const tools = group.tools;
+function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	const count = tools.length;
+	const calls = countLabel(count, "tool call");
+	const running = tools.filter(t => toolInternals(t).isPartial).length;
+	if (running) {
+		const label = count === 1 ? singleToolLabel(tools[0]) : `${calls} · ${running} running`;
+		return { primary: label, running, changes: "", added: 0, removed: 0 };
+	}
+
+	const changed = new Set<string>();
+	let edits = 0;
 	let added = 0;
 	let removed = 0;
-	let totalMs = 0;
-
-	if (group.phase === "explore") {
-		const allRead = tools.every(t => toolInternals(t).toolName === "read");
-		const allLs = tools.every(t => toolInternals(t).toolName === "ls");
-		const allSearch = tools.every(t => SEARCH_TOOLS.has(toolInternals(t).toolName ?? ""));
-
-		let primary: string;
-		let detailItems: string[];
-		if (allRead) {
-			const { count: uniqueCount, labels } = disambiguatePaths(tools.map(t => rawToolPath(t)).filter(Boolean));
-			if (uniqueCount === 1) {
-				primary = `Read ${labels[0]} (${count}×)`;
-				detailItems = [];
-			} else if (uniqueCount > 1) {
-				primary = `Read ${uniqueCount} files`;
-				detailItems = labels;
-			} else {
-				primary = `Read ${count} times`;
-				detailItems = [];
-			}
-		} else if (allLs) {
-			const { count: uniqueCount, labels } = disambiguatePaths(tools.map(t => rawToolPath(t, true)));
-			if (uniqueCount === 1) {
-				primary = `Listed ${labels[0]} (${count}×)`;
-				detailItems = [];
-			} else if (uniqueCount > 1) {
-				primary = `Listed ${uniqueCount} directories`;
-				detailItems = labels;
-			} else {
-				primary = `Listed ${count} times`;
-				detailItems = [];
-			}
-		} else if (allSearch) {
-			primary = `Searched ${count} times`;
-			detailItems = dedupeRawLabels(tools.map(rawTargetLabel).filter(Boolean));
-		} else {
-			primary = `Explored ${count} steps`;
-			const readPaths = tools
-				.filter(t => toolInternals(t).toolName === "read")
-				.map(t => rawToolPath(t))
-				.filter(Boolean);
-			detailItems = readPaths.length > 0
-				? disambiguatePaths(readPaths).labels
-				: disambiguatePaths(tools.map(rawTargetLabel).filter(Boolean)).labels;
-		}
-		return {
-			primary: singleLine(primary),
-			detailItems: detailItems.map(singleLine).filter(Boolean),
-			maxDetailItems: 3,
-			added,
-			removed,
-			durationText: "",
-		};
-	}
-
-	if (group.phase === "mutate") {
-		const allWrite = tools.every(t => toolInternals(t).toolName === "write");
-		const verb = allWrite ? "Wrote" : "Edited";
-		const rawPaths: string[] = [];
-		for (const tool of tools) {
-			const host = toolInternals(tool);
-			const args = asRecord(host.args);
-			const file = rawToolPath(tool);
-			if (file) rawPaths.push(file);
-			if (host.toolName === "write") {
-				const content = asString(args.content);
-				if (content) added += content.replace(/\r?\n$/, "").split(/\r?\n/).length;
-			} else if (host.toolName === "edit") {
-				const details = asRecord(host.result?.details);
-				const diff = asString(details.diff);
-				if (diff) {
-					const changes = countDiffChanges(diff);
-					added += changes.added;
-					removed += changes.removed;
-				}
-			}
-		}
-		const { count: uniqueCount, labels } = disambiguatePaths(rawPaths);
-		let primary: string;
-		let detailItems: string[];
-		if (uniqueCount === 1) {
-			primary = `${verb} ${labels[0]} (${count}×)`;
-			detailItems = [];
-		} else if (uniqueCount > 1) {
-			primary = `${verb} ${uniqueCount} files`;
-			detailItems = labels;
-		} else {
-			primary = `${verb} ${count} files`;
-			detailItems = [];
-		}
-		return {
-			primary: singleLine(primary),
-			detailItems: detailItems.map(singleLine).filter(Boolean),
-			maxDetailItems: 3,
-			added,
-			removed,
-			durationText: "",
-		};
-	}
-
-	// "exec"
-	const allCodemode = tools.every(t => toolInternals(t).toolName === "codemode");
-	const summaries: string[] = [];
 	for (const tool of tools) {
 		const host = toolInternals(tool);
-		const ms = host.result?.durationMs;
-		if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) totalMs += ms;
-		summaries.push(toolExecSummary(tool));
+		if (!MUTATE_TOOLS.has(host.toolName ?? "")) continue;
+		edits++;
+		const file = rawToolPath(tool);
+		if (file) changed.add(file);
+		if (host.toolName === "write") {
+			const content = asString(asRecord(host.args).content);
+			if (content) added += content.replace(/\r?\n$/, "").split(/\r?\n/).length;
+		} else {
+			const diff = asString(asRecord(host.result?.details).diff);
+			if (diff) {
+				const changes = countDiffChanges(diff);
+				added += changes.added;
+				removed += changes.removed;
+			}
+		}
 	}
-	const primary = allCodemode
-		? `Ran ${count} Code Mode scripts`
-		: `Ran ${count} commands`;
-	const durationText = totalMs >= 1000 ? ` · ${duration(totalMs)}` : "";
-	return {
-		primary: singleLine(primary),
-		detailItems: summaries.map(singleLine).filter(Boolean),
-		maxDetailItems: 2,
-		added,
-		removed,
-		durationText,
-	};
+
+	const all = (name: string) => tools.every(t => toolInternals(t).toolName === name);
+	const allIn = (names: Set<string>) => tools.every(t => names.has(toolInternals(t).toolName ?? ""));
+	const files = countLabel(changed.size || edits, "file");
+	let primary = calls;
+	if (count === 1) primary = singleToolLabel(tools[0]);
+	else if (edits === count) primary = `${all("write") ? "Wrote" : "Edited"} ${files}`;
+	else if (all("read") || all("ls")) {
+		const list = all("ls");
+		const paths = new Set(tools.map(t => rawToolPath(t, list)).filter(Boolean));
+		const times = paths.size === 1 ? ` (${count}×)` : "";
+		if (list) primary = `Listed ${paths.size} ${paths.size === 1 ? "directory" : "directories"}${times}`;
+		else primary = paths.size ? `Read ${countLabel(paths.size, "file")}${times}` : `Read ${count} times`;
+	} else if (allIn(SEARCH_TOOLS)) primary = `Searched ${count} times`;
+	else if (allIn(EXPLORE_TOOLS)) primary = `Explored ${count} steps`;
+	else if (allIn(EXEC_TOOLS)) primary = `Ran ${count} ${all("codemode") ? "Code Mode scripts" : "commands"}`;
+	const changes = edits && edits < count ? ` · ${files} changed` : "";
+	return { primary, running, changes, added, removed };
 }
 
-function formatDetailSlice(items: readonly string[], limit: number): string {
-	if (limit <= 0 || items.length === 0) return "";
-	const shown = items.slice(0, limit);
-	const remaining = items.length - shown.length;
-	return ` · ${shown.join(", ")}${remaining > 0 ? ` +${remaining}` : ""}`;
+function singleToolLabel(tool: ToolExecutionComponent): string {
+	const host = toolInternals(tool);
+	return compactToolLabel(host.toolName ?? "", host.callRendererComponent?.nativeBody ? {} : host.args, Boolean(host.isPartial));
 }
 
 export function formatCompactGroupRow(
@@ -499,50 +316,15 @@ export function formatCompactGroupRow(
 	expanded: boolean,
 ): string {
 	if (width < 1) return "";
-	const hasRail = width >= 12;
-	const prefix = hasRail ? `  ${theme.fg("borderMuted", "│")} ` : "";
-	const prefixWidth = hasRail ? 4 : 0;
-	const room = Math.max(1, width - prefixWidth);
-	const summary = summarizeGroup(group);
-
-	if (expanded) {
-		const glyph = theme.fg("dim", "▾ ");
-		const body = `${glyph}${theme.fg("muted", summary.primary)}`;
-		return prefix + truncateToWidth(body, room, "…");
-	}
-
-	const checkColor = group.phase === "mutate" ? "success" : "dim";
-	const glyphPlain = "✓ ";
-	const glyphStyled = theme.fg(checkColor, glyphPlain);
-	const primaryStyled = theme.fg("muted", summary.primary);
-
-	const diffPlain = `${summary.added > 0 ? ` +${summary.added}` : ""}${summary.removed > 0 ? ` -${summary.removed}` : ""}`;
-	const diffStyled = `${summary.added > 0 ? theme.fg("toolDiffAdded", ` +${summary.added}`) : ""}${summary.removed > 0 ? theme.fg("toolDiffRemoved", ` -${summary.removed}`) : ""}`;
-	const durationStyled = summary.durationText ? theme.fg("dim", summary.durationText) : "";
-
-	const basePlainW = visibleWidth(glyphPlain + summary.primary);
-	const diffW = diffPlain ? visibleWidth(diffPlain) : 0;
-	const durW = summary.durationText ? visibleWidth(summary.durationText) : 0;
-
-	const maxDetail = Math.min(summary.maxDetailItems, summary.detailItems.length);
-	for (let k = maxDetail; k >= 1; k--) {
-		const detailPlain = formatDetailSlice(summary.detailItems, k);
-		const totalW = basePlainW + visibleWidth(detailPlain) + diffW + durW;
-		if (totalW <= room) {
-			return `${prefix}${glyphStyled}${primaryStyled}${theme.fg("dim", detailPlain)}${diffStyled}${durationStyled}`;
-		}
-	}
-
-	// Without detail items: try with duration, then without duration.
-	if (basePlainW + diffW + durW <= room) {
-		return `${prefix}${glyphStyled}${primaryStyled}${diffStyled}${durationStyled}`;
-	}
-	if (basePlainW + diffW <= room) {
-		return `${prefix}${glyphStyled}${primaryStyled}${diffStyled}`;
-	}
-
-	const fallback = `${glyphStyled}${primaryStyled}${diffStyled}`;
-	return prefix + truncateToWidth(fallback, room, "…");
+	const prefix = width >= 12 ? `  ${theme.fg("borderMuted", "│")} ` : "";
+	const room = width - (prefix ? 4 : 0);
+	const { primary, running, changes, added, removed } = summarizeGroup(group.tools);
+	const glyph = expanded ? theme.fg("dim", "▾ ") : running ? theme.fg("accent", "▸ ") : theme.fg("dim", "✓ ");
+	const label = glyph + theme.fg(expanded || running ? "muted" : "dim", primary);
+	const diff = (added ? theme.fg("toolDiffAdded", ` +${added}`) : "") +
+		(removed ? theme.fg("toolDiffRemoved", ` -${removed}`) : "");
+	const detail = changes && visibleWidth(label + changes + diff) <= room ? theme.fg("dim", changes) : "";
+	return prefix + truncateToWidth(label + detail + diff, room, "…");
 }
 
 interface RowCacheEntry {
