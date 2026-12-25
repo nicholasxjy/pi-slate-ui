@@ -670,7 +670,8 @@ export class SlateEditor extends CustomEditor {
 			: undefined;
 		const padding = super.getPaddingX();
 		const textFg = theme.getFgAnsi("text");
-		const showPlaceholder = this.framed && !composerFocused && !this.getText();
+		const empty = !this.getText();
+		const showPlaceholder = this.framed && !composerFocused && empty;
 		const lines = visibleBody.map((line, row) => {
 			const index = firstBodyRow + row;
 			const gutter = row === 0 ? prompt : contPrefix;
@@ -679,6 +680,12 @@ export class SlateEditor extends CustomEditor {
 				const ph = truncateToWidth("Ask anything…", room, "…");
 				const styledPh = theme.fg("dim", ph);
 				const body = " ".repeat(padding) + styledPh + " ".repeat(Math.max(0, room - visibleWidth(ph)));
+				return { text: left + gutter + paintDefaultFg(body, textFg) + right, nativeRow: index + 1 };
+			}
+			if (composerFocused && empty) {
+				// Keep the cursor styled, but leave plain padding for pi-next-prompt after the reset.
+				const cursor = line.trimEnd();
+				const body = paintDefaultFg(cursor, textFg) + line.slice(cursor.length);
 				return { text: left + gutter + body + right, nativeRow: index + 1 };
 			}
 			const display = composerFocused ? line
@@ -693,8 +700,12 @@ export class SlateEditor extends CustomEditor {
 			};
 		});
 		if (!this.framed) {
+			// Render wrappers such as pi-next-prompt expect Pi's first input line at index 1.
+			// Keep that row stable while typing. A thinking row already supplies the offset.
+			const wrapped = this.render !== SlateEditor.prototype.render;
+			const keepTop = (wrapped && !statusRows) || stripTerminalSequences(topBorder.text) !== "─".repeat(this.nativeWidth);
 			return [
-				...(stripTerminalSequences(topBorder.text) === "─".repeat(this.nativeWidth) ? [] : [topBorder]),
+				...(keepTop ? [topBorder] : []),
 				...lines,
 				...(this.hasHiddenLinesBelow ? [bottomBorder] : []),
 				...(commands?.rows ?? menu),

@@ -195,6 +195,44 @@ for (const mode of ["fullscreen", "regular"] as const) {
 	const width = 48;
 	const completed = `${probeSkill} `;
 
+	test(`${mode} inline suggestions can decorate an empty editor without moving the cursor`, () => {
+		const theme = slateTheme({ appearance: "light", getColorMode: () => "truecolor" });
+		const editor = makeEditor(theme, { mode });
+		editor.setPaddingX(1);
+		const plain = editor.render(width);
+		assertCursor(plain, bodyRow, draftColumn, " ");
+		assert.equal(plain.length, mode === "fullscreen" ? 3 : 1);
+
+		// pi-next-prompt decorates the plain padding on Pi's first input row.
+		const render = editor.render.bind(editor);
+		const suggestion = "继续修复";
+		editor.render = (width) => {
+			const lines = [...render(width)];
+			const blank = !editor.getText() && lines[1]?.match(/ {3,}$/)?.[0];
+			if (blank) {
+				lines[1] = lines[1].slice(0, -blank.length) + theme.fg("dim", suggestion)
+					+ " ".repeat(blank.length - visibleWidth(suggestion));
+			}
+			return lines;
+		};
+
+		for (const columns of [width, 24]) {
+			const lines = editor.render(columns);
+			assert.ok(lines[1]?.includes(suggestion));
+			assertCursor(lines, 1, draftColumn, " ");
+			assert.equal(visibleWidth(lines[1]), columns);
+			assert.equal(editor.getText(), "");
+		}
+		editor.setText("中a");
+		const typed = editor.render(width);
+		assert.ok(typed.every(line => !line.includes(suggestion)));
+		clickEditor(editor, typed, width, draftColumn + 2, 1);
+		assertCursor(editor.render(width), 1, draftColumn + 2, "a");
+		editor.setText("");
+		editor.focused = false;
+		assert.ok(editor.render(width).every(line => !line.includes(suggestion)));
+	});
+
 	for (const { label, input, config } of skillAcceptanceKeys) {
 		test(`${mode} ${label} accepts the selected skill alias and renders its hint until the draft changes`, async () => {
 			await withEditorKeybindings(config, async (keys) => {
