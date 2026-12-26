@@ -853,7 +853,12 @@ def stream_thinking_preview(term):
     screen = term.wait("thinking header before the first text delta", lambda s: LIVE_THOUGHT in s)
     assert not live_thought_body(screen, WIDE, term.mode), screen
     if term.mode == "fullscreen":
-        assert any(re.search(r"─.*Thinking… \d+(?:\.\d+)?s", row) for row in screen.splitlines()), screen
+        bounds = composer_bounds(screen, WIDE)
+        assert bounds and bounds[2] > 0, screen
+        top = bounds[2]
+        rows = screen.splitlines()
+        assert re.fullmatch(r"  \S Thinking… \d+(?:\.\d+)?s", rows[top - 1].rstrip()), screen
+        assert rows[top].rstrip() == "  " + "─" * (WIDE - 4), screen
 
     (term.workspace / "start-preview").touch()
     screen = term.wait("first thinking delta", lambda s: LIVE_THOUGHT in s and "reasoning-begin" in s)

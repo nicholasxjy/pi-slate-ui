@@ -704,43 +704,86 @@ test("popup extends selection to col width-2 without scrollbar, unbolds padding 
 	assert.ok(stripTerminalSequences(fileRes.rows[0].text).includes("2/5"), `expected 2/5 count: ${fileRes.rows[0].text}`);
 });
 
-test("SlateEditor renders inline live activity telemetry on top hairline and falls back cleanly when narrow", (t) => {
+test("fullscreen activity sits left above the full hairline and takes no row when idle or narrow", (t) => {
 	let now = 1000;
 	t.mock.method(performance, "now", () => now);
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
 	const editor = makeEditor(theme);
+	const idle = editor.render(80);
+	const narrow = editor.render(20);
+	assert.equal(idle.length, 3);
+	assert.equal(stripTerminalSequences(idle[0]), `  ${"─".repeat(76)}  `);
+	assert.equal(stripTerminalSequences(narrow[0]), `  ${"─".repeat(16)}  `);
+
+	function assertStatus(expected: string) {
+		const lines = editor.render(80);
+		assert.equal(stripTerminalSequences(lines[0]), `  ${expected}`);
+		assert.deepEqual(lines.slice(1), idle);
+	}
 
 	editor.setActivity("Reading", 0);
-	const single = editor.render(80);
-	const singleTop = stripTerminalSequences(single[0]);
-	assert.match(singleTop, /^  ─+ . Reading · 1\.0s ──  $/);
-	assert.equal(visibleWidth(single[0]), 80);
-
+	assertStatus("⠹ Reading · 1.0s");
 	now = 2400;
 	editor.setActivity("Running 3 tools", 0);
-	const parallel = stripTerminalSequences(editor.render(80)[0]);
-	assert.match(parallel, /^  ─+ . Running 3 tools · 2\.4s ──  $/);
-
-	// Narrow width falls back to plain hairline with >= 4 dashes.
-	const narrow = stripTerminalSequences(editor.render(20)[0]);
-	assert.equal(narrow, `  ${"─".repeat(16)}  `);
+	assertStatus("⠋ Running 3 tools · 2.4s");
+	assert.deepEqual(editor.render(20), narrow);
 
 	// A startup turn needs its own refresh only until Pi provides the working indicator.
 	let frames = 0;
 	editor.setThinkingSince(1900, () => { frames++; });
-	assert.match(stripTerminalSequences(editor.render(80)[0]), /^  ─+ . Thinking… 0\.5s ──  $/);
+	assertStatus("⠋ Thinking… 0.5s");
 	assert.equal(frames, 1);
 	now = 2700;
 	editor.setWorkingStatusIndicator({ kind: "working", renderInBorder: () => "◇ Thinking…" } as never);
-	const thinkingTop = stripTerminalSequences(editor.render(80)[0]);
-	assert.match(thinkingTop, /^  ─+ ◇ Thinking… 0\.8s ──  $/);
+	assertStatus("◇ Thinking… 0.8s");
+	assert.deepEqual(editor.render(20), narrow);
 	assert.equal(frames, 1);
 
-	// Clearing activity restores plain hairline.
 	editor.setThinkingSince(undefined);
 	editor.setActivity(undefined);
-	const idleTop = stripTerminalSequences(editor.render(80)[0]);
-	assert.equal(idleTop, `  ${"─".repeat(76)}  `);
+	assert.deepEqual(editor.render(80), idle);
+});
+
+test("fullscreen activity preserves shell borders and mouse-to-cursor mapping", () => {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const editor = makeEditor(theme);
+	editor.setText("!!echo");
+	const shell = editor.render(80);
+	editor.setActivity("Running shell", performance.now());
+	const lines = editor.render(80);
+	assert.deepEqual(lines.slice(1), shell);
+	clickEditor(editor, lines, 80, 6, 2);
+	assertCursor(editor.render(80), 2, 6, "e");
+});
+
+test("fullscreen autocomplete budgets for activity between the menu and the hairline", async () => {
+	await withEditorKeybindings({}, async (keybindings) => {
+		const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+		const editor = makeEditor(theme, { rows: 12, keybindings });
+		const commands = Array.from({ length: 8 }, (_, i) => ({ name: `item${i}` }));
+		editor.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, process.cwd()));
+		await openAutocomplete(editor, "/");
+		const idle = editor.render(80);
+		assert.equal(idle.length, 9); // Two footer rows and one transcript row remain.
+		editor.setActivity("Working", performance.now());
+		const lines = editor.render(80);
+		assert.equal(lines.length, idle.length);
+		assertSelectedCommand(lines.slice(0, -4), "/item0");
+		assert.match(stripTerminalSequences(lines.at(-4)!), /^  . Working · /);
+		assert.deepEqual(lines.slice(-3), idle.slice(-3));
+		assertCursor(lines, 7, 5, " ");
+	});
+});
+
+test("regular mode keeps its single thinking row and unframed input", (t) => {
+	t.mock.method(performance, "now", () => 1000);
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const editor = makeEditor(theme, { mode: "regular" });
+	const idle = editor.render(80);
+	editor.setThinkingSince(0);
+	const lines = editor.render(80);
+	assert.equal(stripTerminalSequences(lines[0]), "⠹ Thinking… 1.0s");
+	assert.deepEqual(lines.slice(1), idle);
 });
 
 test("crowded completion reserves a row per choice and keeps the selected native row after scrolling", () => {

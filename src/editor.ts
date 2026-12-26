@@ -513,11 +513,10 @@ export class SlateEditor extends CustomEditor {
 		const composerFocused = this.focused && !this.isWelcomeSelected?.();
 		const { thinkingSince, indicator } = this;
 		const showThinkingStatus = thinkingSince !== undefined && (!indicator || indicator.kind === "working") && width >= 12;
-		const statusRows = showThinkingStatus && !this.framed ? 1 : 0;
 		if (this.nativeWidth > MIN_EDITOR_CONTENT_WIDTH) {
 			const effectivePadding = Math.min(padding, Math.floor((this.nativeWidth - MIN_EDITOR_CONTENT_WIDTH) / 2));
 			super.setPaddingX(effectivePadding);
-			this.rows = this.renderEditor(width, composerFocused, statusRows, showThinkingStatus);
+			this.rows = this.renderEditor(width, composerFocused, showThinkingStatus);
 		} else {
 			this.rows = width > 0 ? [{ text: `${composerFocused ? CURSOR_MARKER : ""}❯` }] : [];
 		}
@@ -560,34 +559,19 @@ export class SlateEditor extends CustomEditor {
 		return label + theme.fg("dim", ` ${elapsed}s`);
 	}
 
-	private renderTopHairline(
-		ruleWidth: number,
-		frameBorder: (text: string) => string,
-		theme: Theme,
-		showThinkingStatus: boolean,
-	): string {
+	private renderFrameStatus(ruleWidth: number, theme: Theme, showThinkingStatus: boolean): Row[] {
+		// Keep the original narrow-screen cutoffs for thinking and tool activity.
 		if (showThinkingStatus && this.thinkingSince !== undefined) {
-			const rawLabel = this.renderThinkingStatus(Math.max(4, ruleWidth - 10), theme, this.thinkingSince);
-			const badge = ` ${rawLabel} `;
-			const badgeWidth = visibleWidth(badge);
-			if (badgeWidth + 6 <= ruleWidth) {
-				const fill = ruleWidth - badgeWidth - 2;
-				return `${FRAME_MARGIN}${frameBorder("─".repeat(fill))}${badge}${frameBorder("──")}${FRAME_MARGIN}`;
-			}
-		} else if (this.activitySince !== undefined && this.activityLabel) {
-			const now = performance.now();
-			const spinner = ACTIVITY_FRAMES[Math.floor(now / 80) % ACTIVITY_FRAMES.length];
-			const seconds = Math.max(0, (now - this.activitySince) / 1000);
-			const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
-			const rawLabel = `${theme.fg("accent", spinner)} ${theme.fg("muted", this.activityLabel)}${theme.fg("dim", ` · ${elapsed}s`)}`;
-			const badge = ` ${rawLabel} `;
-			const badgeWidth = visibleWidth(badge);
-			if (badgeWidth + 8 <= ruleWidth) {
-				const fill = ruleWidth - badgeWidth - 2;
-				return `${FRAME_MARGIN}${frameBorder("─".repeat(fill))}${badge}${frameBorder("──")}${FRAME_MARGIN}`;
-			}
+			const label = this.renderThinkingStatus(Math.max(4, ruleWidth - 10), theme, this.thinkingSince);
+			return visibleWidth(label) + 8 <= ruleWidth ? [{ text: FRAME_MARGIN + label }] : [];
 		}
-		return `${FRAME_MARGIN}${frameBorder("─".repeat(ruleWidth))}${FRAME_MARGIN}`;
+		if (this.activitySince === undefined || !this.activityLabel) return [];
+		const now = performance.now();
+		const spinner = ACTIVITY_FRAMES[Math.floor(now / 80) % ACTIVITY_FRAMES.length];
+		const seconds = Math.max(0, (now - this.activitySince) / 1000);
+		const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
+		const label = `${theme.fg("accent", spinner)} ${theme.fg("muted", this.activityLabel)}${theme.fg("dim", ` · ${elapsed}s`)}`;
+		return visibleWidth(label) + 10 <= ruleWidth ? [{ text: FRAME_MARGIN + label }] : [];
 	}
 
 	private renderBottomHairline(
@@ -613,7 +597,7 @@ export class SlateEditor extends CustomEditor {
 		return `${FRAME_MARGIN}${frameBorder(`${"─".repeat(fill)} `)}${styled}${frameBorder(" ──")}${FRAME_MARGIN}`;
 	}
 
-	private renderEditor(width: number, composerFocused: boolean, statusRows: number, showThinkingStatus: boolean): Row[] {
+	private renderEditor(width: number, composerFocused: boolean, showThinkingStatus: boolean): Row[] {
 		this.nativeScroll.text = undefined;
 		const theme = this.activeTheme();
 		const trimmedDraft = this.getText().trimStart();
@@ -649,7 +633,10 @@ export class SlateEditor extends CustomEditor {
 		const menu = native.slice(bottom + 1).map((text, index) => ({ text, nativeRow: bottom + 1 + index }));
 		if (!this.isShowingAutocomplete()) this.fileTotal = undefined;
 		const popup = this.isShowingAutocomplete() ? this.popupState : undefined;
-		const editorHeight = this.framed && popup?.items.length && menu.length ? this.fullscreenEditorHeight(width) : Infinity;
+		const ruleWidth = width - FRAME_MARGIN.length * 2;
+		const status = this.framed ? this.renderFrameStatus(ruleWidth, theme, showThinkingStatus) : [];
+		const editorHeight = this.framed && popup?.items.length && menu.length
+			? this.fullscreenEditorHeight(width) - status.length : Infinity;
 		let visibleBody = native.slice(1, bottom);
 		let firstBodyRow = 0;
 		const bodyLimit = Math.max(1, editorHeight - 3);
@@ -658,7 +645,7 @@ export class SlateEditor extends CustomEditor {
 			firstBodyRow = Math.max(0, cursorRow - bodyLimit + 1);
 			visibleBody = visibleBody.slice(firstBodyRow, firstBodyRow + bodyLimit);
 		}
-		const menuHeight = Math.max(1, editorHeight - visibleBody.length - 2 - statusRows);
+		const menuHeight = Math.max(1, editorHeight - visibleBody.length - 2);
 		const commands = width >= MIN_FRAME_WIDTH && popup?.items.length && menu.length
 			? this.renderCommandMenu(menu, popup.items, width, popup.kind, popup.query, menuHeight)
 			: undefined;
@@ -703,7 +690,7 @@ export class SlateEditor extends CustomEditor {
 			// Render wrappers such as pi-next-prompt expect Pi's first input line at index 1.
 			// Keep that row stable while typing. A thinking row already supplies the offset.
 			const wrapped = this.render !== SlateEditor.prototype.render;
-			const keepTop = (wrapped && !statusRows) || stripTerminalSequences(topBorder.text) !== "─".repeat(this.nativeWidth);
+			const keepTop = (wrapped && !showThinkingStatus) || stripTerminalSequences(topBorder.text) !== "─".repeat(this.nativeWidth);
 			return [
 				...(keepTop ? [topBorder] : []),
 				...lines,
@@ -715,11 +702,11 @@ export class SlateEditor extends CustomEditor {
 		const displayedMenu = commands?.rows ?? menu.map((row) => ({
 			...row, text: " ".repeat(this.textColumn) + row.text + FRAME_MARGIN,
 		}));
-		this.frameTopRow = displayedMenu.length;
-		const ruleWidth = width - FRAME_MARGIN.length * 2;
+		this.frameTopRow = displayedMenu.length + status.length;
 		return [
 			...displayedMenu,
-			{ ...topBorder, text: this.renderTopHairline(ruleWidth, frameBorder, theme, showThinkingStatus) },
+			...status,
+			{ ...topBorder, text: `${FRAME_MARGIN}${frameBorder("─".repeat(ruleWidth))}${FRAME_MARGIN}` },
 			...lines,
 			{ ...bottomBorder, text: this.renderBottomHairline(ruleWidth, frameBorder, theme, isBash, isNoContextBash) },
 		];
