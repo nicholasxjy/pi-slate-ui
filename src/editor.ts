@@ -13,7 +13,10 @@ const FRAME_CHROME = FRAME_TEXT_COLUMN + FRAME_MARGIN.length;
 const MIN_FRAME_WIDTH = 14;
 const MIN_EDITOR_CONTENT_WIDTH = 4;
 const COMMAND_MENU_LIMIT = 8;
-const ACTIVITY_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+export const ACTIVITY_INDICATOR = {
+	frames: ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"],
+	intervalMs: 80,
+};
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const cursorAtEnd = renderFakeCursor(" ");
 const [fakeCursorStart, fakeCursorEnd] = cursorAtEnd.split(" ");
@@ -35,6 +38,11 @@ type NativeEditorState = {
 
 type PopupKind = "command" | "file" | "arg";
 type PopupState = { items: readonly AutocompleteItem[]; kind: PopupKind; query: string };
+
+function activityFrame(now: number): string {
+	const { frames, intervalMs } = ACTIVITY_INDICATOR;
+	return frames[Math.floor(now / intervalMs) % frames.length];
+}
 
 function sgrResetsForegroundSpan(line: string, start: number, end: number): boolean {
 	if (start === end) return true;
@@ -555,7 +563,7 @@ export class SlateEditor extends CustomEditor {
 		// A startup turn can begin before Pi subscribes its own working indicator.
 		if (!this.indicator) this.requestThinkingFrame?.();
 		const label = this.indicator?.renderInBorder(width)
-			?? theme.fg("accent", ACTIVITY_FRAMES[Math.floor(now / 80) % ACTIVITY_FRAMES.length]) + theme.fg("muted", " Thinking…");
+			?? theme.fg("accent", activityFrame(now)) + theme.fg("muted", " Thinking…");
 		return label + theme.fg("dim", ` ${elapsed}s`);
 	}
 
@@ -567,7 +575,7 @@ export class SlateEditor extends CustomEditor {
 		}
 		if (this.activitySince === undefined || !this.activityLabel) return [];
 		const now = performance.now();
-		const spinner = ACTIVITY_FRAMES[Math.floor(now / 80) % ACTIVITY_FRAMES.length];
+		const spinner = activityFrame(now);
 		const seconds = Math.max(0, (now - this.activitySince) / 1000);
 		const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
 		const label = `${theme.fg("accent", spinner)} ${theme.fg("muted", this.activityLabel)}${theme.fg("dim", ` · ${elapsed}s`)}`;

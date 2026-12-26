@@ -857,7 +857,7 @@ def stream_thinking_preview(term):
         assert bounds and bounds[2] > 0, screen
         top = bounds[2]
         rows = screen.splitlines()
-        assert re.fullmatch(r"  \S Thinking… \d+(?:\.\d+)?s", rows[top - 1].rstrip()), screen
+        assert re.fullmatch(r"  [·✢✳✶✻✽] Thinking… \d+(?:\.\d+)?s", rows[top - 1].rstrip()), screen
         assert rows[top].rstrip() == "  " + "─" * (WIDE - 4), screen
 
     (term.workspace / "start-preview").touch()

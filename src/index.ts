@@ -6,7 +6,7 @@ import { Text } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
 import { footer, resolveThemeAlias, slateTheme, themeNames, workspacePath } from "./appearance.ts";
 import { parseCompactConfig, resolveCompactArg, type CompactConfig } from "./compact.ts";
-import { SlateEditor } from "./editor.ts";
+import { ACTIVITY_INDICATOR, SlateEditor } from "./editor.ts";
 import { watchGitDiff } from "./git-diff.ts";
 import { SessionHeader } from "./header.ts";
 import { WORK_ENTRY } from "./plugin-output.ts";
@@ -234,7 +234,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 			bindTitleInput(ctx);
 		}
 		syncDefaultPalette(pi, ctx);
-		ctx.ui.setWorkingIndicator({ frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], intervalMs: 80 });
+		ctx.ui.setWorkingIndicator(ACTIVITY_INDICATOR);
 		ctx.ui.setWorkingMessage("Working");
 		ctx.ui.setHiddenThinkingLabel("Thought");
 		const location = { directory: workspacePath(ctx.cwd), branch: "", diff: "" };
