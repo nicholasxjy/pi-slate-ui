@@ -2324,7 +2324,9 @@ def verify_compact_grouping(term):
         "compact grouping settled",
         lambda s: "PTY compact grouping finished" in s and "Worked for" not in s and "│ ✗ 9 tool calls" in s,
     )
-    assert screen.count("│ ✗ 9 tool calls · 2 files changed +3 -2 · 1 failed") == 1, screen
+    summary = "│ ✗ 9 tool calls · 2 files changed +3 -2 · 1 skill · 1 failed"
+    assert screen.count(summary) == 1, screen
+    assert "Skill pty-skill" not in screen, screen
     assert "sample.txt" not in screen and "◇ Thought" not in screen, screen
     assert "cg-oops" not in screen and "Command exited with code 2" not in screen, screen
     assert "Read 2 files" not in screen, screen
@@ -2337,6 +2339,7 @@ def verify_compact_grouping(term):
         "compact group expanded by mouse click",
         lambda s: "│ ▾ 9 tool calls" in s and "◇ Thought" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and has_failed_bash_output(s),
     )
+    assert "│ ✓ Skill pty-skill" in expanded, expanded
 
     # Click Read sample.txt inside the expanded group -> expands that member individually
     r_read, l_read = next((i, l) for i, l in enumerate(expanded.splitlines(), 1) if "│ ✓ Read sample.txt" in l)
@@ -2423,7 +2426,7 @@ def verify_compact_grouping(term):
     term.type("/reload")
     term.key("Enter")
     reloaded = term.wait("compact after reload", lambda s: "Reloaded" in s and "│ ✗ 9 tool calls" in s and "PTY compact grouping finished" in s)
-    assert reloaded.count("│ ✗ 9 tool calls") == 1, reloaded
+    assert reloaded.count(summary) == 1, reloaded
     r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
     term.click(l_exp.index("9 tool calls") + 2, r_exp)
     term.wait("compact click works after reload", lambda s: "│ ▾ 9 tool calls" in s and has_failed_bash_output(s))
@@ -2522,7 +2525,7 @@ def main():
         verify_titles(pi, tmux)
         return
     if args.scenario == "compact":
-        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True) as term:
+        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True, skill=True) as term:
             verify_compact_grouping(term)
         return
     if args.scenario == "skill":
@@ -2568,7 +2571,7 @@ def main():
         verify_reasoning(term)
     with terminal(pi, tmux, EXTENSION, reasoning=True, mode="regular") as term:
         verify_regular_reasoning(term)
-    with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True) as term:
+    with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True, skill=True) as term:
         verify_compact_grouping(term)
 
 

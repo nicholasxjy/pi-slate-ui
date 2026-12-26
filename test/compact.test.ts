@@ -583,7 +583,8 @@ test("compact combines mixed tools, skills, agents and plugins into one row with
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.deepEqual(lines, ["", "  │ ✓ 13 tool calls · 2 files changed +5 -1"]);
+		assert.deepEqual(lines, ["", "  │ ✓ 13 tool calls · 2 files changed +5 -1 · 1 skill"]);
+		assert.equal(plain(chat.render(38))[1], "  │ ✓ 13 tool calls +5 -1 · 1 skill");
 		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
 		const open = plain(chat.render(100));
 		assert.match(open.join("\n"), /▾ 13 tool calls/);
@@ -596,6 +597,55 @@ test("compact combines mixed tools, skills, agents and plugins into one row with
 		assert.match(plain(chat.render(100)).join("\n"), /second issue/);
 		chat.handleMouse(makeMouseClick(6, 1, 100, chat.render(100).length));
 		assert.deepEqual(plain(chat.render(100)), lines);
+		transcript.dispose();
+	});
+});
+
+test("compact counts distinct skill paths separately from ordinary reads", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const read = (path: string) => makeCompactTool("read", { path }, cfg, tui);
+		const path = "skills/review/SKILL.md";
+		chat.addChild(read(path));
+		chat.addChild(makeCompactTool("read", { file_path: path, offset: 20 }, cfg, tui));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Next")]), false, mdTheme));
+		chat.addChild(read(path));
+		chat.addChild(read("other/review/SKILL.md"));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("More")]), false, mdTheme));
+		chat.addChild(read(path));
+		chat.addChild(read("SKILL.md"));
+		chat.addChild(read("skills/review/skill.md"));
+		chat.addChild(read("skills/review/notes.md"));
+		transcript.prepare(undefined);
+
+		assert.deepEqual(plain(chat.render(80)).map(line => line.trim()).filter(Boolean), [
+			"│ ✓ Read 1 skill (2×)", "Next", "│ ✓ Read 2 skills", "More", "│ ✓ Read 3 files · 1 skill",
+		]);
+		transcript.dispose();
+	});
+});
+
+test("compact keeps skill counts through running and failed calls without displacing failures", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		chat.addChild(makeCompactTool("read", { file_path: "skills/a/SKILL.md" }, cfg, tui));
+		chat.addChild(makeCompactTool("read", { path: "skills/b/SKILL.md" }, cfg, tui));
+		const shell = makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isPartial: true });
+		chat.addChild(shell);
+		transcript.prepare(undefined);
+
+		assert.equal(plain(chat.render(80))[1], "  │ ▸ 3 tool calls · 1 running · 2 skills");
+		shell.updateResult({ content: [text("Command exited with code 1")], details: {}, isError: true });
+		assert.equal(plain(chat.render(80))[1], "  │ ✗ 3 tool calls · 2 skills · 1 failed");
+		assert.equal(plain(chat.render(32))[1], "  │ ✗ 3 tool calls · 1 failed");
 		transcript.dispose();
 	});
 });

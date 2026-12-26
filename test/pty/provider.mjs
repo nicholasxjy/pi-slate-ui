@@ -90,7 +90,7 @@ const compactGroupCalls = [
   { type: "toolCall", id: "pty-cg-edit-2", name: "edit", arguments: { path: "nested.txt", oldText: "pty-nested-output", newText: "pty-nested-edited\nextra" } },
   { type: "toolCall", id: "pty-cg-err", name: "bash", arguments: { command: "# Summary: Verify fail\necho cg-oops >&2; exit 2" } },
   { type: "toolCall", id: "pty-cg-read-3", name: "read", arguments: { path: "sample.txt" } },
-  { type: "toolCall", id: "pty-cg-read-4", name: "read", arguments: { path: "nested.txt" } },
+  { ...skillRead, id: "pty-cg-skill" },
 ];
 
 const errorTurnCalls = [

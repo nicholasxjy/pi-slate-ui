@@ -1888,6 +1888,12 @@ export function toolStepSummary(name: string, input: unknown): string {
 	return "";
 }
 
+export function skillNameFromPath(file: string): string | undefined {
+	if (basename(file) !== "SKILL.md") return;
+	const skill = basename(dirname(file));
+	if (skill && skill !== "." && skill !== "..") return skill;
+}
+
 function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { text: string; verb: string; path?: string } {
 	const description = toolStepSummary(name, args);
 	const file = string(args.path) || string(args.file_path);
@@ -1909,10 +1915,8 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 		}
 		return { verb, text: [verb, ...subjects].filter(Boolean).join(" · ") };
 	}
-	if (name === "read" && basename(file) === "SKILL.md") {
-		const skill = basename(dirname(file));
-		if (skill && skill !== "." && skill !== "..") return { text: `Skill ${skill}`, verb: "Skill", path: skill };
-	}
+	const skill = name === "read" && skillNameFromPath(file);
+	if (skill) return { text: `Skill ${skill}`, verb: "Skill", path: skill };
 	const action = fileActions.get(name);
 	if (action) {
 		const range = name === "read" ? number(args.offset) : undefined;
