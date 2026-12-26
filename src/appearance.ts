@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { basename, sep } from "node:path";
 import { Theme, VERSION } from "@earendil-works/pi-coding-agent";
 import type { ContextUsage, KeybindingsManager, ReadonlyFooterDataProvider } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Component, TerminalColorMode, TUI } from "@earendil-works/pi-tui";
 import dark from "../themes/slate-dark.json" with { type: "json" };
 import light from "../themes/slate-light.json" with { type: "json" };
@@ -99,6 +99,8 @@ export interface ContextGauge {
 	tone: "accent" | "warning" | "error" | "muted";
 }
 
+const GAUGE_CELLS = { full: 8, compact: 4 } as const;
+
 /** Format context window usage as a solid-block gauge at the requested density. */
 export function formatContextGauge(
 	usage: ContextUsage | undefined,
@@ -115,7 +117,7 @@ export function formatContextGauge(
 
 	if (level === "minimal") return { text: percentText, percentText, tone };
 
-	const total = level === "full" ? 8 : 4;
+	const total = GAUGE_CELLS[level];
 	const filled = pct === null ? 0 : Math.max(0, Math.min(total, Math.round((pct / 100) * total)));
 	const bar = "█".repeat(total);
 	return { text: `${bar} ${percentText}`, percentText, bar: { filled, total }, tone };
@@ -231,7 +233,7 @@ export function formatStatuslineTopRow(
 		if (!fits(false) && dirLevel === 0) dirLevel = 1;
 		if (!fits(false) && gitLevel === 0) gitLevel = 1;
 	}
-	if (!fits(includeRight) && dirLevel < 2) {
+	if (!fits(includeRight) && hasGit && dirLevel < 2) {
 		dirLevel = 2;
 	}
 
@@ -270,119 +272,84 @@ export function formatStatuslineBottomRow(
 
 	const hasModel = Boolean(modelName);
 	const hasThinking = Boolean(thinking);
-	const hasCtx = Boolean(input.usage);
+	const minimal = formatContextGauge(input.usage, "minimal");
+	const hasCtx = !!minimal;
 	const hasStats = stats !== undefined;
-
-	const ctx0 = hasCtx ? formatContextGauge(input.usage, "full") : undefined;
-	const ctx1 = hasCtx ? formatContextGauge(input.usage, "compact") : undefined;
-	const ctx2 = hasCtx ? formatContextGauge(input.usage, "minimal") : undefined;
 
 	const inText = hasStats ? `In:${formatTokens(stats.input)}` : "";
 	const outText = hasStats ? `Out:${formatTokens(stats.output)}` : "";
 
 	const modelW = hasModel ? visibleWidth(modelName) : 0;
 	const thinkingW = hasThinking ? visibleWidth(thinking) : 0;
-	const ctxW0 = ctx0 ? visibleWidth(ctx0.text) : 0;
-	const ctxW1 = ctx1 ? visibleWidth(ctx1.text) : 0;
-	const ctxW2 = ctx2 ? visibleWidth(ctx2.text) : 0;
+	const percentWidth = minimal ? visibleWidth(minimal.percentText) : 0;
 	const inW = hasStats ? visibleWidth(inText) : 0;
 	const outW = hasStats ? visibleWidth(outText) : 0;
 
-	const rightFullPlainParts: string[] = [];
-	const rightFullStyledParts: string[] = [];
-	let rightCompactPlain = "";
-	let rightCompactStyled = "";
-
-	if (stats) {
-		if (stats.cacheRead > 0) {
-			const text = `R:${formatTokens(stats.cacheRead)}`;
-			rightFullPlainParts.push(text);
-			rightFullStyledParts.push(theme.fg("success", text));
-		}
-		if (stats.cacheWrite > 0) {
-			const text = `W:${formatTokens(stats.cacheWrite)}`;
-			rightFullPlainParts.push(text);
-			rightFullStyledParts.push(theme.fg("muted", text));
-		}
-		if (
-			stats.cacheHitRate !== undefined &&
-			Number.isFinite(stats.cacheHitRate) &&
-			(stats.cacheRead > 0 || stats.cacheWrite > 0)
-		) {
-			const text = `CH:${Math.round(stats.cacheHitRate)}%`;
-			rightFullPlainParts.push(text);
-			rightFullStyledParts.push(theme.fg("syntaxKeyword", text));
-		}
-		if (stats.cost > 0) {
-			const text = formatCost(stats.cost);
-			rightFullPlainParts.push(text);
-			rightFullStyledParts.push(theme.fg("muted", text));
-			rightCompactPlain = text;
-			rightCompactStyled = theme.fg("muted", text);
-		} else if (stats.cacheRead > 0) {
-			const text = `R:${formatTokens(stats.cacheRead)}`;
-			rightCompactPlain = text;
-			rightCompactStyled = theme.fg("success", text);
+	// Measure the full row once. Every step drops only a known number of cells.
+	let parts = Number(hasModel) + Number(hasThinking) + Number(hasCtx) + (hasStats ? 2 : 0);
+	const gaugeWidth = hasCtx ? GAUGE_CELLS.full + 1 + percentWidth : 0;
+	let lw = modelW + thinkingW + gaugeWidth + inW + outW + Math.max(0, parts - 1) * 3;
+	const rightRoom = width - lw - (lw ? 2 : 0);
+	let right = "";
+	let rw = 0;
+	if (stats && rightRoom > 0) {
+		const read = stats.cacheRead > 0 ? `R:${formatTokens(stats.cacheRead)}` : "";
+		const write = stats.cacheWrite > 0 ? `W:${formatTokens(stats.cacheWrite)}` : "";
+		const hit = (read || write) && stats.cacheHitRate !== undefined && Number.isFinite(stats.cacheHitRate)
+			? `CH:${Math.round(stats.cacheHitRate)}%` : "";
+		const cost = stats.cost > 0 ? formatCost(stats.cost) : "";
+		// Only generated ASCII counters are measured by string length.
+		const count = Number(!!read) + Number(!!write) + Number(!!hit) + Number(!!cost);
+		const fullWidth = read.length + write.length + hit.length + cost.length + Math.max(0, count - 1) * 3;
+		if (fullWidth <= rightRoom) {
+			rw = fullWidth;
+			right = [
+				read && theme.fg("success", read), write && theme.fg("muted", write),
+				hit && theme.fg("syntaxKeyword", hit), cost && theme.fg("muted", cost),
+			].filter(Boolean).join(sepStyled);
+		} else if ((cost || read) && (cost || read).length <= rightRoom) {
+			rw = (cost || read).length;
+			right = theme.fg(cost ? "muted" : "success", cost || read);
 		}
 	}
 
-	const rightFullPlain = rightFullPlainParts.join(" | ");
-	const rightFullStyled = rightFullStyledParts.join(sepStyled);
-	const rightFullW = rightFullPlain ? visibleWidth(rightFullPlain) : 0;
-	const rightCompactW = rightCompactPlain ? visibleWidth(rightCompactPlain) : 0;
-
-	let rightMode: "full" | "compact" | "none" = rightFullW > 0 ? "full" : "none";
-	let ctxLevel: 0 | 1 | 2 | 3 = hasCtx ? 0 : 3;
-	let showOut = hasStats;
-	let showIn = hasStats;
-	let showThinking = hasThinking;
-
-	const leftWidth = (): number => {
-		let sum = 0;
-		let count = 0;
-		if (hasModel) { sum += modelW; count++; }
-		if (showThinking && hasThinking) { sum += thinkingW; count++; }
-		if (ctxLevel < 3 && hasCtx) { sum += ctxLevel === 0 ? ctxW0 : ctxLevel === 1 ? ctxW1 : ctxW2; count++; }
-		if (showIn && hasStats) { sum += inW; count++; }
-		if (showOut && hasStats) { sum += outW; count++; }
-		return count > 1 ? sum + (count - 1) * 3 : sum;
+	const compactGauge = hasCtx && lw > width;
+	if (compactGauge) lw -= GAUGE_CELLS.full - GAUGE_CELLS.compact;
+	const drop = (cells: number) => {
+		parts--;
+		lw -= cells + (parts > 0 ? 3 : 0);
 	};
+	const showOut = hasStats && lw <= width;
+	if (hasStats && !showOut) drop(outW);
+	const showIn = hasStats && lw <= width;
+	if (hasStats && !showIn) drop(inW);
+	const showThinking = hasThinking && lw <= width;
+	if (hasThinking && !showThinking) drop(thinkingW);
+	const percentOnly = hasCtx && lw > width;
+	if (percentOnly) lw -= GAUGE_CELLS.compact + 1;
 
-	const rightWidth = (mode: "full" | "compact" | "none"): number =>
-		mode === "full" ? rightFullW : mode === "compact" ? rightCompactW : 0;
-
-	const fits = (mode: "full" | "compact" | "none"): boolean => {
-		const lw = leftWidth();
-		const rw = rightWidth(mode);
-		if (!rw) return lw <= width;
-		return lw + (lw > 0 ? 2 : 0) + rw <= width;
-	};
-
-	if (!fits(rightMode) && rightMode === "full" && rightCompactW > 0) rightMode = "compact";
-	if (!fits(rightMode)) rightMode = "none";
-	if (!fits("none") && ctxLevel === 0) ctxLevel = 1;
-	if (!fits("none") && showOut) showOut = false;
-	if (!fits("none") && showIn) showIn = false;
-	if (!fits("none") && showThinking) showThinking = false;
-	if (!fits("none") && ctxLevel === 1) ctxLevel = 2;
+	// A clipped percentage can read as a different value. Keep the number intact
+	// and use the last cells for the model, even when the separator no longer fits.
+	if (lw > width && minimal && hasModel) {
+		const room = width - percentWidth - 1;
+		const label = room >= 1 ? truncateToWidth(modelName, room, "…") : "";
+		const plain = stripTerminalSequences(label).trim();
+		if (plain && (plain !== "…" || modelName === "…")) {
+			return theme.style(label, { fg: "mdHeading", bold: true }) + " " + renderContextGauge(minimal, theme);
+		}
+		return theme.style(truncateToWidth(modelName, width, "…"), { fg: "mdHeading", bold: true });
+	}
 
 	const leftParts: string[] = [];
 	if (hasModel) leftParts.push(theme.style(modelName, { fg: "mdHeading", bold: true }));
-	if (showThinking && hasThinking) leftParts.push(theme.fg("syntaxKeyword", thinking));
-	if (ctxLevel < 3 && hasCtx) {
-		const gauge = ctxLevel === 0 ? ctx0 : ctxLevel === 1 ? ctx1 : ctx2;
-		if (gauge) leftParts.push(renderContextGauge(gauge, theme));
-	}
-	if (showIn && hasStats) leftParts.push(theme.fg("accent", inText));
-	if (showOut && hasStats) leftParts.push(theme.fg("muted", outText));
+	if (showThinking) leftParts.push(theme.fg("syntaxKeyword", thinking));
+	const gauge = percentOnly ? minimal : formatContextGauge(input.usage, compactGauge ? "compact" : "full");
+	if (gauge) leftParts.push(renderContextGauge(gauge, theme));
+	if (showIn) leftParts.push(theme.fg("accent", inText));
+	if (showOut) leftParts.push(theme.fg("muted", outText));
 
 	const leftStyled = leftParts.join(sepStyled);
-	const lw = leftWidth();
-	const rw = rightWidth(rightMode);
-	if (rightMode !== "none" && rw > 0) {
-		const rightStyled = rightMode === "full" ? rightFullStyled : rightCompactStyled;
-		return leftStyled + " ".repeat(width - lw - rw) + rightStyled;
-	}
+	if (rw > 0) return leftStyled + " ".repeat(width - lw - rw) + right;
 	return lw <= width ? leftStyled : truncateToWidth(leftStyled, width, "…");
 }
 

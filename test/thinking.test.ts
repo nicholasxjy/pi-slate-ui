@@ -101,6 +101,9 @@ test("styleAssistantMarkdown caches rendered line arrays by identity and refresh
 		timestamp: Date.now(),
 	};
 	const component = new AssistantMessageComponent(msg, false, makeMarkdownTheme(proxyTheme), "Thought", 1, []);
+	const markdown = (component.children[0] as Container).children.find(child => child instanceof Markdown);
+	assert.ok(markdown);
+	const { render, invalidate } = markdown;
 	chat.addChild(component);
 	transcript.prepare(dummyHeader);
 
@@ -117,6 +120,9 @@ test("styleAssistantMarkdown caches rendered line arrays by identity and refresh
 	assert.notStrictEqual(third, first);
 	const lightHeading = third.find((line) => line.includes("Title"));
 	assert.ok(lightHeading && lightHeading.includes(current.getFgAnsi("mdHeading")));
+	transcript.dispose();
+	assert.equal(markdown.render, render);
+	assert.equal(markdown.invalidate, invalidate);
 });
 
 test("ThinkingBlock refreshes in regular mode when hideThinkingBlock toggles or theme colorMode changes", () => {

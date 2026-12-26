@@ -13,7 +13,7 @@ import type { installSkillCommands } from "./skill-commands.ts";
 import { decorateSkill, skillArgumentRows } from "./skill.ts";
 import { alignNotice, alignPluginRecord, isPluginRecord } from "./plugin-output.ts";
 import { highlightCommand } from "./shell-highlight.ts";
-import { paintPendingToolLine, singleLine, terminalText, toolRowLayout } from "./tools.ts";
+import { ToolRows, paintPendingToolLine, singleLine, terminalText, toolRowLayout } from "./tools.ts";
 
 interface MarkdownInternals {
 	theme: MarkdownTheme;
@@ -358,63 +358,43 @@ function styleAssistantMarkdown(
 	const originalTheme = md.theme;
 	const originalDefaultStyle = md.defaultTextStyle;
 	const originalPadX = md.paddingX;
-	const originalRender = md.render.bind(mdComponent);
-	const originalInvalidate = md.invalidate.bind(mdComponent);
-	let cached: {
-		source: readonly string[];
-		width: number;
-		themeName: string | undefined;
-		colorMode: TerminalColorMode;
-		themeColors: unknown;
-		lines: readonly string[];
-	} | undefined;
+	const originalRender = md.render;
+	let lastName = theme.name;
+	let lastMode = theme.getColorMode();
+	let lastColors = theme.colors;
 	let lastMinimal = minimalThinking?.();
 	md.theme = mdTheme;
 	md.defaultTextStyle = {
 		color: (text: string) => theme.fg(minimalThinking ? "thinkingText" : "text", text),
 	};
 	md.paddingX = padX;
-	originalInvalidate();
-	md.invalidate = () => {
-		cached = undefined;
-		originalInvalidate();
-	};
-	md.render = (width: number): readonly string[] => {
-		const themeName = theme.name;
-		const colorMode = theme.getColorMode();
-		const themeColors = theme.colors;
+	md.invalidate();
+	// Pi already caches Markdown lines by text and width. Only invalidate for
+	// the extra presentation state Slate controls. Transformers still run in Pi.
+	const render: MarkdownInternals["render"] = width => {
+		const name = theme.name;
+		const mode = theme.getColorMode();
+		const colors = theme.colors;
 		const minimal = minimalThinking?.();
 		const nextPad = width >= 16 ? padX : Math.min(padX, originalPadX, 1);
-		if (
-			lastMinimal !== minimal || md.paddingX !== nextPad ||
-			(cached && (cached.themeName !== themeName || cached.colorMode !== colorMode || cached.themeColors !== themeColors))
-		) {
+		if (lastMinimal !== minimal || md.paddingX !== nextPad ||
+			lastName !== name || lastMode !== mode || lastColors !== colors) {
 			lastMinimal = minimal;
+			lastName = name;
+			lastMode = mode;
+			lastColors = colors;
 			md.paddingX = nextPad;
-			cached = undefined;
-			originalInvalidate();
+			md.invalidate();
 		}
-		const lines = originalRender(width);
-		if (
-			cached &&
-			cached.source === lines &&
-			cached.width === width &&
-			cached.themeName === themeName &&
-			cached.colorMode === colorMode &&
-			cached.themeColors === themeColors
-		) {
-			return cached.lines;
-		}
-		cached = { source: lines, width, themeName, colorMode, themeColors, lines };
-		return lines;
+		return originalRender.call(mdComponent, width);
 	};
+	md.render = render;
 	return () => {
 		md.theme = originalTheme;
 		md.defaultTextStyle = originalDefaultStyle;
 		md.paddingX = originalPadX;
-		md.render = originalRender;
-		md.invalidate = originalInvalidate;
-		originalInvalidate();
+		if (md.render === render) md.render = originalRender;
+		md.invalidate();
 	};
 }
 
@@ -503,6 +483,7 @@ export class ThinkingTranscript {
 	private readonly onHideThinkingChange?: (hidden: boolean) => void;
 	private readonly getToolsExpanded: () => boolean;
 	private lastGlobalToolsExpanded = false;
+	private readonly toolFrame = new ToolFrame();
 	private readonly groupTracker: CompactGroupTracker;
 	private chatBound?: Container;
 	private chatCleanup?: () => void;
@@ -546,14 +527,14 @@ export class ThinkingTranscript {
 		const originalRender = chat.render;
 		const originalHandleMouse = chat.handleMouse;
 		const renderChat: Container["render"] = (width) => {
-			if (!this.isCompactGroupingActive()) {
-				return originalRender.call(chat, width);
-			}
-			this.groupTracker.beginFrame(chat);
+			const grouping = this.isCompactGroupingActive();
+			if (grouping) this.groupTracker.beginFrame(chat);
+			this.toolFrame.begin(this.compact().enabled, grouping);
 			try {
 				return originalRender.call(chat, width);
 			} finally {
-				this.groupTracker.endFrame();
+				this.toolFrame.end();
+				if (grouping) this.groupTracker.endFrame();
 			}
 		};
 		const handleMouseChat: Container["handleMouse"] = (event) => {
@@ -613,12 +594,11 @@ export class ThinkingTranscript {
 
 	invalidateAll() {
 		this.groupTracker.invalidate();
-		if (!this.chat) return;
-		for (const child of this.chat.children) child.invalidate();
-		this.chat.invalidate();
+		this.chat?.invalidate();
 	}
 
 	private isCompactGroupingActive(): boolean {
+		if (this.toolFrame.grouping !== undefined) return this.toolFrame.grouping;
 		const globalExpanded = this.getToolsExpanded();
 		if (globalExpanded !== this.lastGlobalToolsExpanded) {
 			if (!globalExpanded) this.groupTracker.clearExpandedGroups();
@@ -764,7 +744,7 @@ export class ThinkingTranscript {
 					child, this.chat, () => this.compact().enabled,
 					prev => this.isEmptyAssistantComponent(prev),
 					() => this.isCompactGroupingActive(),
-					this.groupTracker,
+					this.groupTracker, this.toolFrame,
 				));
 			} else if (child instanceof Text) {
 				this.mounted.set(child, alignNotice(child, () => this.tui.mode === "fullscreen", () => this.pi.getSettings().outputPad ?? 1));
@@ -906,7 +886,14 @@ export class ThinkingTranscript {
 		const changePad = (value: number) => { pad = value; setPad.call(component, value); };
 		const originalRender = component.render;
 		const originalHandleMouse = component.handleMouse;
+		const plainAssistant = originalRender === AssistantMessageComponent.prototype.render;
+		const plainContent = Container.prototype.render;
 		const renderAssistant: Component["render"] = width => {
+			// Pi leaves an empty assistant container before each tool-only message.
+			if (plainAssistant && !content.children.length && content.render === plainContent &&
+				component.children.length === 1 && component.children[0] === content) {
+				return EMPTY_LINES;
+			}
 			const role = this.isCompactGroupingActive() && this.chat ? this.groupTracker.getRole(this.chat, component) : undefined;
 			if (!role) return originalRender.call(component, width);
 			if (role.kind === "follower") return role.group.expanded ? originalRender.call(component, width) : EMPTY_LINES;
@@ -996,6 +983,13 @@ function* wrapShellOutput(text: string, width: number): Iterable<string> {
 
 interface ToolExecutionInternals {
 	toolName?: string;
+	updateDisplay?: () => void;
+	isPartial?: boolean;
+	argsPending?: boolean;
+	expanded?: boolean;
+	callRendererComponent?: Component;
+	resultRendererComponent?: Component;
+	imageComponents?: Component[];
 	result?: { isError?: boolean; details?: unknown };
 }
 
@@ -1035,6 +1029,44 @@ function handledMouse(component: Component, event: TuiMouseEvent) {
 	};
 }
 
+// Pi passes every renderer the same live theme proxy. Read its palette once
+// per chat frame, but recheck it on every standalone component render.
+class ToolFrame {
+	grouping?: boolean;
+	compact?: boolean;
+	private checked = false;
+	private theme?: Theme;
+	private colors?: unknown;
+	private name?: string;
+	private mode?: TerminalColorMode;
+	private version = 0;
+
+	begin(compact: boolean, grouping: boolean) {
+		this.compact = compact;
+		this.grouping = grouping;
+	}
+
+	end() {
+		this.compact = this.grouping = undefined;
+		this.checked = false;
+	}
+
+	palette(theme: Theme): number {
+		if (this.checked && theme === this.theme) return this.version;
+		const { colors, name } = theme;
+		const mode = theme.getColorMode();
+		if (theme !== this.theme || colors !== this.colors || name !== this.name || mode !== this.mode) {
+			this.version++;
+			this.theme = theme;
+			this.colors = colors;
+			this.name = name;
+			this.mode = mode;
+		}
+		this.checked = this.grouping !== undefined;
+		return this.version;
+	}
+}
+
 function decorateToolSpacing(
 	component: ToolExecutionComponent,
 	chat: Container,
@@ -1042,25 +1074,37 @@ function decorateToolSpacing(
 	isEmptyAssistantFn: (prev: Component) => boolean,
 	groupingActive: () => boolean,
 	groupTracker: CompactGroupTracker,
+	frame: ToolFrame,
 ): () => void {
 	const originalRender = component.render;
 	const originalHandleMouse = component.handleMouse;
-	const host = component as unknown as { updateDisplay?: () => void };
+	const host = component as unknown as ToolExecutionInternals;
+	let cached: { width: number; theme: Theme; palette: number; lines: readonly string[] } | undefined;
+	let wasLive = host.isPartial && !isFailedTool(component);
 	const originalUpdateDisplay = host.updateDisplay;
 	const wrappedUpdateDisplay = originalUpdateDisplay
 		? function(this: ToolExecutionComponent) {
-			groupTracker.markDirty();
+			cached = undefined;
+			// With streaming previews, a live tool is a group boundary. Its output
+			// can change every frame without affecting any historical group.
+			const live = host.isPartial && !isFailedTool(component);
+			if (!live || !wasLive || groupTracker.groupsRunningTools()) groupTracker.markDirty();
+			wasLive = live;
 			return originalUpdateDisplay.call(this);
 		}
 		: undefined;
 	if (wrappedUpdateDisplay) host.updateDisplay = wrappedUpdateDisplay;
+	let hiddenRevision = -1;
 	let strippedLead = false;
 	let lastOrigHeight = 0;
 	const renderTool: Component["render"] = width => {
-		if (groupingActive()) {
+		// During a synced frame, collapsed members stay invisible until the next plan.
+		if (frame.grouping && hiddenRevision === groupTracker.planRevision) return EMPTY_LINES;
+		if (frame.grouping ?? groupingActive()) {
 			const role = groupTracker.getRole(chat, component);
 			if (role?.kind === "follower") {
 				if (!role.group.expanded) {
+					hiddenRevision = groupTracker.planRevision;
 					strippedLead = false;
 					return EMPTY_LINES;
 				}
@@ -1084,9 +1128,24 @@ function decorateToolSpacing(
 				return groupTracker.renderLeader(component, role.group, role.needsLeadSpacer, width, raw);
 			}
 		}
+		const isCompact = frame.compact ?? compact();
+		if (cached && cached.width === width && !host.argsPending && !isCompact && cached.palette === frame.palette(cached.theme)) {
+			strippedLead = false;
+			lastOrigHeight = cached.lines.length;
+			return cached.lines;
+		}
 		const raw = originalRender.call(component, width);
 		lastOrigHeight = raw.length;
-		if (!compact() || !raw.length || raw[0] !== "" || isFailedTool(component)) {
+		const { callRendererComponent: call, resultRendererComponent: result } = host;
+		// Pi rebuilds the self-render container on updateDisplay. Keep only its
+		// last folded Slate result. Native controls and images redraw independently.
+		if (!isCompact && wrappedUpdateDisplay && originalRender === ToolExecutionComponent.prototype.render &&
+			host.isPartial === false && host.expanded === false && host.imageComponents?.length === 0 &&
+			call instanceof ToolRows && result instanceof ToolRows && call.staticTheme && call.staticTheme === result.staticTheme) {
+			const theme = call.staticTheme;
+			cached = { width, theme, palette: frame.palette(theme), lines: raw };
+		}
+		if (!isCompact || !raw.length || raw[0] !== "" || isFailedTool(component)) {
 			strippedLead = false;
 			return raw;
 		}

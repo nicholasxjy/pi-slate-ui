@@ -828,10 +828,11 @@ export class SlateEditor extends CustomEditor {
 			const lead = "─".repeat(menuWidth - count.length - 1);
 			return { text: margin + ruleColor(lead) + theme.fg("dim", count) + ruleColor("─") + margin };
 		};
-		const bottomRule = () => ({ text: margin + ruleColor("─".repeat(menuWidth)) + margin });
+		// The editor's top hairline already closes the fullscreen menu.
 		const showRules = maxHeight >= 4;
-		const rowLimit = Math.min(COMMAND_MENU_LIMIT, maxHeight - (this.framed && showRules ? 2 : 0));
-		const descriptionLimit = showRules ? Math.min(3, rowLimit) : 1;
+		const rowLimit = Math.min(COMMAND_MENU_LIMIT, maxHeight - (this.framed && showRules ? 1 : 0));
+		// Reserve a row per choice before spending spare rows on descriptions.
+		const descriptionLimit = Math.max(1, Math.min(3, Math.floor(rowLimit / Math.max(1, candidates.length))));
 
 		const buildLayout = (hasScrollbar: boolean) => {
 			const rowWidth = menuWidth - (hasScrollbar ? 1 : 0);
@@ -850,7 +851,7 @@ export class SlateEditor extends CustomEditor {
 				if (description && descriptionStart >= 12) {
 					cmdText = truncateToWidth(name, descriptionStart - 2, "…");
 					const descWidth = room - descriptionStart;
-					descLines = descWidth >= 12
+					descLines = descriptionLimit > 1 && descWidth >= 12
 						? wrapPlainLines(description, descWidth, descriptionLimit)
 						: [truncateToWidth(description, descWidth, "…")];
 				} else {
@@ -962,9 +963,7 @@ export class SlateEditor extends CustomEditor {
 		}
 
 		const rows = showRules ? [topRule(), ...candidateRows] : candidateRows;
-		if (this.framed) {
-			if (showRules) rows.push(bottomRule());
-		} else {
+		if (!this.framed) {
 			const hint = commandMenuHint(this.hostKeys, menuWidth);
 			if (hint) rows.push({ text: margin + theme.fg("muted", hint) });
 		}

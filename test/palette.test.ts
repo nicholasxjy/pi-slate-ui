@@ -547,3 +547,39 @@ test("formatStatuslineRows preserves exact width bounds across all breakpoints",
 		assert.ok(visibleWidth(row2) <= width, `row2 width=${width} overflow: ${stripTerminalSequences(row2)}`);
 	}
 });
+
+test("a narrow footer preserves the workspace without Git and never clips the context number", () => {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const location = { directory: "~/Projects/非常长的工作目录名称", branch: "", diff: "" };
+	const input = { location, model: "开发 👩‍💻 model long name", usage: { tokens: 99, contextWindow: 100, percent: 99 } };
+	const narrow = stripTerminalSequences(formatStatuslineTopRow(input, 12, theme));
+	assert.match(narrow, /非常.*…$/);
+	for (const percent of [9, 75, 99, 100]) {
+		input.usage.percent = percent;
+		for (let width = 1; width <= 60; width++) {
+			const line = formatStatuslineBottomRow(input, width, theme);
+			assert.ok(visibleWidth(line) <= width);
+			const plain = stripTerminalSequences(line);
+			const fits = width >= visibleWidth(`开… ${percent}%`);
+			assert.equal(plain.endsWith(`${percent}%`), fits, `${width} columns: ${plain}`);
+			if (width >= 3) assert.ok(plain.startsWith("开"), plain);
+			assert.doesNotMatch(plain, /\d+…/);
+		}
+	}
+	const wide = stripTerminalSequences(formatStatuslineBottomRow(input, 70, theme));
+	assert.equal(wide, input.model + " | ████████ 100%");
+});
+
+test("the tightest footer distinguishes a model name from a truncation marker", () => {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const location = { directory: "", branch: "", diff: "" };
+	const usage = { tokens: 99, contextWindow: 100, percent: 99 };
+	const row = (model: string, width: number) =>
+		stripTerminalSequences(formatStatuslineBottomRow({ location, model, usage }, width, theme));
+	assert.equal(row("A", 5), "A 99%");
+	assert.equal(row("…", 5), "… 99%");
+	assert.equal(row("AB", 5), "AB");
+	assert.equal(row("开", 6), "开 99%");
+	assert.equal(row("👩‍💻demo", 6), "👩‍💻demo");
+	assert.equal(row("👩‍💻demo", 7), "👩‍💻… 99%");
+});

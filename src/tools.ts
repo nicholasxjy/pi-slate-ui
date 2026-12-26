@@ -1241,10 +1241,11 @@ function drawHeadTail(
 		return paintPanelLine(rail, colorizeFg(theme, color, fit.text), fit.width, room, theme, background, lineBgAnsi, true);
 	};
 	const preSplit = row.headText !== undefined && row.tailText !== undefined;
-	const sourceLines = preSplit
-		? (row.headText!.includes("\n") ? row.headText!.split("\n") : [row.headText!])
-		: (row.text.includes("\n") ? row.text.split("\n") : [row.text]);
 	const totalLimit = headLimit + tailLimit;
+	// One extra physical line suffices to detect overflow. Never split the
+	// discarded middle of a streaming log into thousands of temporary strings.
+	const head = preSplit ? row.headText! : row.text;
+	const sourceLines = head.includes("\n") ? head.split("\n", totalLimit + 1) : [head];
 	const hasRail = row.rail !== undefined;
 	const tailBudget = room >= 16 ? Math.max(128, room * (tailLimit + 2) * 2) : Math.max(64, room * totalLimit * 4);
 	const headVisual: string[] = [];
@@ -1280,18 +1281,17 @@ function drawHeadTail(
 		}
 		return out;
 	}
-	const tailSourceLines = preSplit
-		? (row.tailText!.includes("\n") ? row.tailText!.split("\n") : [row.tailText!])
-		: sourceLines;
+	const tail = preSplit ? row.tailText! : row.text;
 	const tailVisual: Array<{ text: string; width: number }> = [];
-	const cutIndex = row.tailCutOffsetFromEnd !== undefined
-		? tailSourceLines.length - 1 - row.tailCutOffsetFromEnd
-		: -1;
-	for (let i = tailSourceLines.length - 1; i >= 0 && tailVisual.length < tailLimit; i--) {
-		const line = tailSourceLines[i];
+	const multiline = tail.includes("\n");
+	let end = tail.length;
+	for (let offset = 0; end >= 0 && tailVisual.length < tailLimit; offset++) {
+		const prev = multiline && end > 0 ? tail.lastIndexOf("\n", end - 1) : -1;
+		const line = multiline ? tail.slice(prev + 1, end) : tail;
+		end = prev;
 		const need = tailLimit - tailVisual.length;
 		let parts: Array<{ text: string; width: number }>;
-		const cutLine = i === cutIndex ? row.tailCutLine : undefined;
+		const cutLine = offset === row.tailCutOffsetFromEnd ? row.tailCutLine : undefined;
 		if (!hasRail) {
 			const fit = fitPlainLine(line, room);
 			parts = [fit];
@@ -1299,7 +1299,7 @@ function drawHeadTail(
 			parts = wrapPlainTail(cutLine, room, need);
 		} else if (isPlainAscii(line)) {
 			parts = wrapPlainTail(line, room, need);
-		} else if (!row.clipped || (cutIndex >= 0 && i > cutIndex)) {
+		} else if (!row.clipped || (row.tailCutOffsetFromEnd !== undefined && offset < row.tailCutOffsetFromEnd)) {
 			parts = wrapPlainTail(line, room, need);
 		} else {
 			const bounded = line.length > tailBudget;
@@ -1514,7 +1514,7 @@ function summaryEqual(a?: ToolSummary, b?: ToolSummary): boolean {
 		a.agentBadge?.color === b.agentBadge?.color;
 }
 
-class ToolRows implements Component {
+export class ToolRows implements Component {
 	private activity?: ToolActivity;
 	private animation?: ToolRailAnimation;
 	private railColumn = -1;
@@ -1642,6 +1642,10 @@ class ToolRows implements Component {
 		const height = bounds.lines.length;
 		if (x < 0 || x >= bounds.width || y < 0 || y >= height) return undefined;
 		return this.nativeBody?.handleMouse({ ...event, x, y, width: bounds.width, height });
+	}
+
+	get staticTheme(): Theme | undefined {
+		return this.nativeBody || this.activity ? undefined : this.theme;
 	}
 
 	render(width: number): string[] {

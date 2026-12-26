@@ -411,7 +411,14 @@ export function formatCompactGroupRow(
 		if (avail >= 2) {
 			return prefix + glyph + theme.fg(primaryColor, truncateToWidth(primary, avail, "…")) + failStyled;
 		}
-		return prefix + truncateToWidth(glyph + primaryStyled + failStyled, room, "…");
+		// Drop the rail before the failure count. Never put the total call count
+		// next to a failure glyph without enough room to explain it.
+		const failure = glyph + theme.fg(failColor, `${failed} failed`);
+		const failureWidth = visibleWidth(failure);
+		if (failureWidth <= room) return prefix + failure;
+		if (failureWidth <= width) return failure;
+		const short = `✗ ${failed}`;
+		return theme.fg(failColor, visibleWidth(short) <= width ? short : "✗");
 	}
 	return prefix + truncateToWidth(label + diffStyled, room, "…");
 }
@@ -438,11 +445,11 @@ export class CompactGroupTracker {
 	private dirty = true;
 	private inFrame = false;
 	private lastChildrenRef?: readonly Component[];
+	private lastGroupRunning?: boolean;
 	private lastChildrenLength = -1;
 	private lastFirstChild?: Component;
 	private lastLastChild?: Component;
-	private cachedVersion = 0;
-	private version = 1;
+	private revision = 0;
 
 	private readonly theme: Theme;
 	private readonly requestRender: () => void;
@@ -458,14 +465,20 @@ export class CompactGroupTracker {
 		this.options = options;
 	}
 
+	get planRevision() { return this.revision; }
+
+	groupsRunningTools(): boolean {
+		return this.options.groupRunning();
+	}
+
 	markDirty(): void {
 		this.dirty = true;
 	}
 
 	invalidate(): void {
-		this.version++;
 		this.dirty = true;
 		this.lastChildrenRef = undefined;
+		this.lastGroupRunning = undefined;
 	}
 
 	clearExpandedGroups(): void {
@@ -476,24 +489,24 @@ export class CompactGroupTracker {
 	dispose(): void {
 		this.planRoles.clear();
 		this.expandedByTool = new WeakMap();
-		this.dirty = true;
+		this.invalidate();
 		this.inFrame = false;
-		this.lastChildrenRef = undefined;
 		this.lastChildrenLength = -1;
 		this.lastFirstChild = undefined;
 		this.lastLastChild = undefined;
 	}
 
-	private getFullOptions(): CompactGroupOptions {
+	private getFullOptions(groupRunning: boolean): CompactGroupOptions {
 		return {
 			...this.options,
+			groupRunning: () => groupRunning,
 			getExpandedState: (tool) => this.expandedByTool.get(tool),
 		};
 	}
 
-	private needsSync(children: readonly Component[]): boolean {
+	private needsSync(children: readonly Component[], groupRunning: boolean): boolean {
 		return this.dirty ||
-			this.cachedVersion !== this.version ||
+			this.lastGroupRunning !== groupRunning ||
 			this.lastChildrenRef !== children ||
 			this.lastChildrenLength !== children.length ||
 			this.lastFirstChild !== children[0] ||
@@ -502,8 +515,9 @@ export class CompactGroupTracker {
 
 	sync(chat: { children: readonly Component[] }): void {
 		const children = chat.children;
-		if (!this.needsSync(children)) return;
-		const { roles, groups } = computeCompactGroups(children, this.getFullOptions());
+		const groupRunning = this.options.groupRunning();
+		if (!this.needsSync(children, groupRunning)) return;
+		const { roles, groups } = computeCompactGroups(children, this.getFullOptions(groupRunning));
 		// Propagate expanded group identity to any newly merged parallel tools and newly absorbed thoughts.
 		for (const group of groups) {
 			if (group.expanded && group.expandedState) {
@@ -517,7 +531,8 @@ export class CompactGroupTracker {
 		}
 		this.planRoles = roles;
 		this.dirty = false;
-		this.cachedVersion = this.version;
+		this.revision++;
+		this.lastGroupRunning = groupRunning;
 		this.lastChildrenRef = children;
 		this.lastChildrenLength = children.length;
 		this.lastFirstChild = children[0];

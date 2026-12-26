@@ -217,3 +217,18 @@ test("SessionHeader and footer refresh when live theme Proxy changes colorMode a
 	const f256 = f.render(100);
 	assert.notDeepEqual(f256, fTrue);
 });
+
+test("narrow welcome keeps the version intact and releases hidden keyboard selection", () => {
+	const { header, terminal, view } = setup("fullscreen");
+	const title = (width: number) => header.render(width).map(stripTerminalSequences).find(line => line.includes("▎ Pi"))!.trim();
+	const version = title(100).split(/\s+/)[2];
+	assert.equal(title(20), `▎ Pi  ${version}`);
+	view.screen = header.render(38);
+	assert.ok(header.handleWelcomeInput("\x1b[B"));
+	assert.equal(header.hasSelection, true);
+	terminal.rows = 8;
+	assert.deepEqual(header.render(38), []);
+	assert.equal(header.hasSelection, false);
+	terminal.rows = 18;
+	assert.ok(!header.render(38).some(row => row.includes("▸")));
+});

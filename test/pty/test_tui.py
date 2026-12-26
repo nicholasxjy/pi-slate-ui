@@ -403,6 +403,18 @@ def verify_welcome_remaps(term):
     term.wait("narrow welcome selection also hides the hardware cursor", lambda s: (
         "Resume session" in s and has_prompt(s, 24, "Ask anything…") and not cursor_visible()
     ))
+    term.resize(24, 8)
+    term.wait("hidden welcome menu releases the composer cursor", lambda s: (
+        not welcome_rows(s) and empty_composer(s, 24) and cursor_visible()
+    ))
+    term.resize(24)
+    term.wait("restored menu does not reclaim the cursor", lambda s: (
+        "Resume session" in s and empty_composer(s, 24) and cursor_visible()
+    ))
+    term.key("Down")
+    term.wait("navigation reselects the first visible action", lambda s: (
+        "▸ Resume session" in s and not cursor_visible()
+    ))
     term.key("Escape")
     term.resize(WIDE)
     term.wait("Escape restores the composer cursor", lambda s: (
@@ -515,8 +527,8 @@ def verify(term):
     top_rule = re.fullmatch(r"\s*─+(\d+)─\s*", lines[candidates[0] - 1])
     assert top_rule and int(top_rule[1]) > len(candidates), screen
     assert lines[candidates[0] - 1].rstrip().rindex(top_rule[1]) >= WIDE - 6, screen
-    assert re.fullmatch(r"\s*─+\s*", lines[candidates[-1] + 1]), screen
-    assert is_hairline_rule(lines[candidates[-1] + 2], WIDE), screen
+    assert is_hairline_rule(lines[candidates[-1] + 1], WIDE), screen
+    assert lines[candidates[-1] + 2].startswith("  ❯"), screen
 
     term.type("re")
     screen = term.wait("/resume selected and /tree unselected in the filtered commands", lambda screen: (
@@ -692,6 +704,19 @@ def verify_clipped_editor(term):
 
 def verify_short_command_menu(term):
     wait_for_welcome(term)
+    term.resize(NARROW, 14)
+    term.type("/")
+    screen = term.wait("short narrow menu shows more than two complete choices", lambda s: (
+        selected_command(s, "/settings") and "/tree" in s and composer(s, NARROW)
+    ))
+    lines = screen.splitlines()
+    row = next(i for i, line in enumerate(lines) if "/tree" in line)
+    term.click(lines[row].index("/tree") + 1, row + 1)
+    term.wait("click selects the visible narrow command", lambda s: (
+        has_prompt(s, NARROW, "/tree") and not selected_command(s, "/settings")
+    ))
+    term.key("Escape", "C-u")
+    term.wait("clear narrow command", lambda s: empty_composer(s, NARROW))
     width = 70
     for height in (8, 10):
         term.resize(width, height)

@@ -687,7 +687,7 @@ test("popup extends selection to col width-2 without scrollbar, unbolds padding 
 	const cmdMenu = [{ text: "→ theme <theme>", nativeRow: 2 }, { text: "  help", nativeRow: 3 }];
 	const cmdRes = internals.renderCommandMenu(cmdMenu, cmdItems, 70, "command", "th");
 	assert.ok(cmdRes.rows.every((r) => visibleWidth(r.text) === 70));
-	const bodyRows = cmdRes.rows.slice(1, -1);
+	const bodyRows = cmdRes.rows.slice(1);
 	assert.ok(bodyRows.length <= 8 && bodyRows.length > 2, `expected wrapped rows <= 8, got ${bodyRows.length}`);
 	assert.equal(bodyRows[0].nativeRow, 2);
 	assert.equal(bodyRows[1].nativeRow, 2, "wrapped continuation row preserves nativeRow for mouse click");
@@ -741,4 +741,24 @@ test("SlateEditor renders inline live activity telemetry on top hairline and fal
 	editor.setActivity(undefined);
 	const idleTop = stripTerminalSequences(editor.render(80)[0]);
 	assert.equal(idleTop, `  ${"─".repeat(76)}  `);
+});
+
+test("crowded completion reserves a row per choice and keeps the selected native row after scrolling", () => {
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	const editor = makeEditor(theme);
+	const internals = editor as unknown as {
+		framed: boolean;
+		renderCommandMenu(menu: { text: string; nativeRow: number }[], items: AutocompleteItem[], width: number,
+			kind: "command", query: string, maxHeight: number): { rows: { text: string; nativeRow?: number }[]; selectedItem?: AutocompleteItem };
+	};
+	internals.framed = true;
+	const items = Array.from({ length: 8 }, (_, i) => ({
+		label: `item${i}`, value: `item${i}`, description: "Open settings menu with a long explanation",
+	}));
+	const menu = items.map(({ label }, i) => ({ text: (i === 7 ? "→ " : "  ") + label, nativeRow: i + 3 }));
+	const result = internals.renderCommandMenu(menu, items, 38, "command", "", 8);
+	assert.equal(result.selectedItem, items[7]);
+	assert.deepEqual(result.rows.map(row => row.nativeRow), [undefined, 4, 5, 6, 7, 8, 9, 10]);
+	assert.ok(result.rows.every(row => visibleWidth(row.text) === 38));
+	assert.match(stripTerminalSequences(result.rows.at(-1)!.text), /▸ \/item7/);
 });

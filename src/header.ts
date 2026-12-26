@@ -261,7 +261,9 @@ export class SessionHeader implements Component {
 
 		// Header title + hairline rule
 		const titleLeft = this.theme.fg("accent", "▎ ") + this.theme.style("Pi", { fg: "text", bold: true }) + this.theme.fg("muted", `  ${VERSION}`);
-		const titleRight = this.theme.fg("dim", truncateToWidth(model, Math.max(8, Math.floor(colWidth * 0.55)), "…"));
+		const modelRoom = Math.min(Math.floor(colWidth * 0.55), colWidth - visibleWidth(titleLeft) - 2);
+		const titleRight = modelRoom >= 8 || visibleWidth(model) <= modelRoom
+			? this.theme.fg("dim", truncateToWidth(model, modelRoom, "…")) : "";
 		this.rows.push(pad + aligned(titleLeft, titleRight, colWidth));
 
 		const { label, counts } = formatLocation(location, Math.max(8, colWidth - 2));
@@ -293,6 +295,9 @@ export class SessionHeader implements Component {
 		this.data.beforeRender?.();
 		const height = this.tui.terminal.rows;
 		const mode = this.tui.mode;
+		const showCard = mode === "fullscreen" && this.welcome && height >= 12 && width >= 20;
+		// A hidden action cannot own the cursor or receive a later confirmation.
+		if (!showCard) this.selected = -1;
 		const location = this.data.location();
 		const dir = location.directory;
 		const branch = location.branch;
@@ -341,7 +346,7 @@ export class SessionHeader implements Component {
 			this.renderRegular(width, location, model);
 			return rows;
 		}
-		if (!this.welcome || height < 12 || width < 20) return rows;
+		if (!showCard) return rows;
 
 		this.renderEditorialWelcome(width, height, location, model, [h0, h1, h2, h3]);
 		return rows;

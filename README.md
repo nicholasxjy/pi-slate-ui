@@ -120,4 +120,12 @@ npm test
 npm run test:design
 ```
 
-The design and full interaction suites (`npm run test:pty` for the latter) use Python 3, `tmux`, Git, and Pi 1.8.0 or 1.11.0. Use `PI_BIN` to select the Pi executable and `SLATE_EXTENSION` to override the extension entry point. Run `npm run bench` for rendering benchmarks. [Design and architecture (Chinese)](./DESIGN.md)
+The design and full interaction suites (`npm run test:pty` for the latter) use Python 3, `tmux`, Git, and Pi 1.8.0 or 1.11.0. Use `PI_BIN` to select the Pi executable and `SLATE_EXTENSION` to override the extension entry point. [Design and architecture (Chinese)](./DESIGN.md)
+
+### Rendering benchmarks
+
+- `npm run bench` measures individual renderers, streaming updates and cached redraws.
+- `node --experimental-strip-types test/bench-session.ts` replays four 100-column sessions with 100 or 400 completed reads in default and compact modes. Each replay covers 40 typed characters, 60 live shell updates and 20 redraws. The total sums the four median times after warmup, excluding fixture setup and terminal I/O.
+- `python3 test/pty/bench_input.py` reports P50 and P95 from sending a key until the draft appears in the emulated PTY grid. It uses the pinned Pi executable by default and accepts `PI_BIN` and `SLATE_EXTENSION` overrides.
+
+Compare runs with the same Node version, Pi version and machine. Keep PTY latency separate from renderer throughput.

@@ -2056,7 +2056,7 @@ test("compact breaks grouping for aborted exec tools while folding ordinary non-
 test("compact failed group summaries shrink monotonically across continuous narrow widths", () => {
 	const checkMonotonic = (
 		build: (cfg: () => CompactConfig, tui: TUI) => void,
-		opts: { maxWidth: number; failText: string; diffText: string; detailText: string; minFailWidth: number; minDiffWidth: number },
+		opts: { maxWidth: number; failText: string; diffText: string; detailText: string; minDiffWidth: number },
 	) => {
 		withSlateTheme(() => {
 			const chat = new Container();
@@ -2079,15 +2079,13 @@ test("compact failed group summaries shrink monotonically across continuous narr
 				const hasFail = textOut.includes(opts.failText);
 				const hasDiff = textOut.includes(opts.diffText);
 				const hasDetail = textOut.includes(opts.detailText);
-				if (width >= 12) {
-					assert.ok(!seenFail || hasFail, `width ${width} lost failure count "${opts.failText}": ${textOut}`);
-					assert.ok(!seenDiff || hasDiff, `width ${width} lost diff "${opts.diffText}": ${textOut}`);
-					assert.ok(!seenDetail || hasDetail, `width ${width} lost detail "${opts.detailText}": ${textOut}`);
-					seenFail ||= hasFail;
-					seenDiff ||= hasDiff;
-					seenDetail ||= hasDetail;
-				}
-				if (width >= opts.minFailWidth) {
+				assert.ok(!seenFail || hasFail, `width ${width} lost failure count "${opts.failText}": ${textOut}`);
+				assert.ok(!seenDiff || hasDiff, `width ${width} lost diff "${opts.diffText}": ${textOut}`);
+				assert.ok(!seenDetail || hasDetail, `width ${width} lost detail "${opts.detailText}": ${textOut}`);
+				seenFail ||= hasFail;
+				seenDiff ||= hasDiff;
+				seenDetail ||= hasDetail;
+				if (width >= visibleWidth(`✗ ${opts.failText}`)) {
 					assert.ok(hasFail, `width ${width} missing "${opts.failText}": ${textOut}`);
 				}
 				if (width >= opts.minDiffWidth) {
@@ -2098,12 +2096,12 @@ test("compact failed group summaries shrink monotonically across continuous narr
 		});
 	};
 
-	// edit(+1) + failed bash: covers critical widths 20 (1 failed) and 28..32 (+1 monotonic)
+	// edit(+1) + failed bash: covers critical widths 10–14 (1 failed) and 28..32 (+1 monotonic)
 	checkMonotonic((cfg, tui) => {
 		const chat = tui.children[1] as Container;
 		chat.addChild(makeCompactTool("edit", { path: "a.ts" }, cfg, tui, { details: { diff: "+x\n" } }));
 		chat.addChild(makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isError: true, output: "err\nCommand exited with code 1" }));
-	}, { maxWidth: 56, failText: "1 failed", diffText: "+1", detailText: "1 file changed", minFailWidth: 20, minDiffWidth: 22 });
+	}, { maxWidth: 56, failText: "1 failed", diffText: "+1", detailText: "1 file changed", minDiffWidth: 22 });
 
 	// Multi-digit diff + multiple failures: edit(+42 -17) + failed bash + codemode subcall error
 	checkMonotonic((cfg, tui) => {
@@ -2112,7 +2110,33 @@ test("compact failed group summaries shrink monotonically across continuous narr
 		chat.addChild(makeCompactTool("edit", { path: "a.ts" }, cfg, tui, { details: { diff } }));
 		chat.addChild(makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isError: true, output: "err\nCommand exited with code 1" }));
 		chat.addChild(makeCompactTool("codemode", { code: "return 1" }, cfg, tui, { details: { calls: [{ name: "bash", status: "error" }] } }));
-	}, { maxWidth: 60, failText: "2 failed", diffText: "+42 -17", detailText: "1 file changed", minFailWidth: 20, minDiffWidth: 27 });
+	}, { maxWidth: 60, failText: "2 failed", diffText: "+42 -17", detailText: "1 file changed", minDiffWidth: 27 });
+});
+
+test("narrow failure summaries keep the exact failure count across the rail breakpoint", () => {
+	withSlateTheme(() => {
+		for (const failed of [1, 10]) {
+			const chat = new Container();
+			const tui = makeTui(chat);
+			const config = () => ({ enabled: true, streamingPreview: false });
+			const transcript = makeTranscript(tui, config);
+			(transcript as unknown as { chat: Container }).chat = chat;
+			chat.addChild(makeCompactTool("edit", { path: "a" }, config, tui, { details: { diff: "+x\n" } }));
+			for (let i = 0; i < failed; i++) {
+				chat.addChild(makeCompactTool("bash", { command: "exit 1" }, config, tui, { isError: true }));
+			}
+			transcript.prepare(undefined);
+			const short = `✗ ${failed}`;
+			const full = `${short} failed`;
+			for (let width = 1; width <= visibleWidth(full) + 4; width++) {
+				const summary = plain(chat.render(width)).at(-1);
+				const expected = width >= visibleWidth(full) + 4 ? "  │ " + full
+					: width >= visibleWidth(full) ? full : width >= visibleWidth(short) ? short : "✗";
+				assert.equal(summary, expected, `${width} columns, ${failed} failures`);
+			}
+			transcript.dispose();
+		}
+	});
 });
 
 test("compact keeps Code Mode script aborts and retry cancellations ungrouped while folding ordinary errors", () => {
@@ -2418,3 +2442,139 @@ for (const { label, output } of [
 		});
 	});
 }
+
+test("completed tool rows refresh on resize, pending args, expansion, palette and result changes", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const config = () => DEFAULT_COMPACT_CONFIG;
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const tool = makeCompactTool("read", { path: "long-file-name.ts" }, config, tui, { output: "original body" });
+		chat.addChild(tool);
+		const original = tool.render;
+		transcript.prepare(undefined);
+		const wide = tool.render(80);
+		assert.equal(tool.render(80), wide);
+		assert.ok(plain(wide).join("").includes("long-file-name.ts"));
+		assert.ok(tool.render(14).every(row => visibleWidth(row) <= 14));
+		assert.deepEqual(tool.render(80), wide);
+		tool.updateArgs({ path: "renamed.ts" });
+		assert.match(plain(chat.render(80)).join(""), /renamed\.ts/);
+		const dark = chat.render(80);
+		const key = Symbol.for("@earendil-works/pi-coding-agent:theme");
+		(globalThis as Record<symbol, unknown>)[key] = slateTheme({ appearance: "light", getColorMode: () => "256color" });
+		const light = chat.render(80);
+		assert.deepEqual(plain(light), plain(dark));
+		assert.notDeepEqual(light, dark);
+		assert.equal(chat.handleMouse(makeMouseClick(5, 1, 80, light.length))?.handled, true);
+		assert.match(plain(chat.render(80)).join(""), /original body/);
+		tool.setExpanded(false);
+		assert.doesNotMatch(plain(chat.render(80)).join(""), /original body/);
+		tool.updateResult({ content: [text("permission denied")], isError: true });
+		assert.match(plain(chat.render(80)).join(""), /permission denied/);
+		transcript.dispose();
+		assert.equal(tool.render, original);
+	});
+});
+
+test("native plugin redraws and initially empty assistant content survive repeated transcript frames", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const config = () => DEFAULT_COMPACT_CONFIG;
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const assistant = new AssistantMessageComponent(undefined, false, mdTheme);
+		assistant.updateContent(makeAssistantMessage([{ type: "toolCall", id: "x", name: "widget", arguments: {} }]));
+		const body = new Text("plugin first", 0, 0);
+		const tool = makeCompactTool("widget", {}, config, tui, { native: () => body });
+		chat.addChild(assistant);
+		chat.addChild(tool);
+		transcript.prepare(undefined);
+		assert.match(plain(chat.render(80)).join(""), /plugin first/);
+		body.setText("plugin second");
+		assert.match(plain(chat.render(80)).join(""), /plugin second/);
+		assistant.updateContent(makeAssistantMessage([text("visible answer")], "stop"));
+		assert.match(plain(chat.render(80)).join(""), /visible answer/);
+		transcript.dispose();
+	});
+});
+
+test("compact live preview updates preserve the previous summary and regroup on completion", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const config = () => ({ enabled: true, streamingPreview: true });
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const first = makeCompactTool("read", { path: "a" }, config, tui);
+		const running = makeCompactTool("bash", { command: "build" }, config, tui, { isPartial: true });
+		chat.addChild(first);
+		chat.addChild(makeCompactTool("read", { path: "b" }, config, tui));
+		chat.addChild(running);
+		transcript.prepare(undefined);
+		const summary = first.render(80);
+		assert.match(plain(summary).join(""), /Read 2 files/);
+		for (const value of ["one", "two"]) {
+			running.updateResult({ content: [text(value)], isError: false }, true);
+			assert.match(plain(chat.render(80)).join(""), new RegExp(value));
+			assert.equal(first.render(80), summary);
+		}
+		running.updateResult({ content: [text("done")], isError: false });
+		assert.match(plain(chat.render(80)).join(""), /3 tool calls/);
+		transcript.dispose();
+	});
+});
+
+test("cached non-compact tools restore mouse coordinates after compact spacing", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = { enabled: false, streamingPreview: true };
+		const config = () => cfg;
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const tool = makeCompactTool("read", { path: "second.ts" }, config, tui, { output: "clicked body" });
+		chat.addChild(makeCompactTool("bash", { command: "build" }, config, tui, { isPartial: true }));
+		chat.addChild(tool);
+		transcript.prepare(undefined);
+		const cached = tool.render(80);
+		assert.equal(cached[0], "");
+		cfg.enabled = true;
+		assert.match(plain(tool.render(38))[0], /Read second.ts/);
+		cfg.enabled = false;
+		assert.equal(tool.render(80), cached);
+		assert.equal(tool.handleMouse(makeMouseClick(5, 1, 80, cached.length))?.handled, true);
+		assert.match(plain(tool.render(80)).join(""), /clicked body/);
+		transcript.dispose();
+	});
+});
+
+test("live compact groups follow streamingPreview changes without a transcript invalidation", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = { enabled: true, streamingPreview: false };
+		const config = () => cfg;
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const running = makeCompactTool("bash", { command: "build" }, config, tui, { isPartial: true, output: "start" });
+		chat.addChild(makeCompactTool("read", { path: "first.ts" }, config, tui));
+		chat.addChild(running);
+		transcript.prepare(undefined);
+		const render = () => plain(chat.render(80)).join("\n");
+		assert.match(render(), /2 tool calls · 1 running/);
+		cfg.streamingPreview = true;
+		running.updateResult({ content: [text("progress 42")], isError: false }, true);
+		assert.match(render(), /progress 42/);
+		cfg.streamingPreview = false;
+		assert.match(render(), /2 tool calls · 1 running/);
+		assert.doesNotMatch(render(), /progress 42/);
+		cfg.streamingPreview = true;
+		assert.match(render(), /progress 42/);
+		running.updateResult({ content: [text("done")], isError: false });
+		assert.match(render(), /✓ 2 tool calls/);
+		transcript.dispose();
+	});
+});

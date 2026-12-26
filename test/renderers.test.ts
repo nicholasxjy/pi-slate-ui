@@ -1739,3 +1739,17 @@ test("isFastWidth1Symbol matches pi-tui visibleWidth === 1 for every fast-path g
 	assert.equal(isFastWidth1Symbol("中".codePointAt(0)!), false);
 	assert.equal(isFastWidth1Symbol(0x0301), false);
 });
+
+test("streamed log previews retain blank physical rows, Unicode and the five-line disclosure boundary", () => {
+	const bash = renderer("bash");
+	const opts = { expanded: false, isPartial: true };
+	const ctx = context(opts);
+	for (const middle of ["", "hidden\n", "hidden\n".repeat(5000)]) {
+		const raw = "first\nsecond\n" + middle + "界面\n\n👩‍💻\n";
+		const comp = bash.result({ content: [text(raw)], details: {} }, opts, testTheme, ctx);
+		ctx.lastComponent = comp;
+		const lines = visible(comp.render(38));
+		assert.deepEqual(lines, [gap, indent + "first", indent + "second",
+			...(middle ? [indent + "… more · ctrl+o"] : []), indent + "界面", gap, indent + "👩‍💻"]);
+	}
+});
