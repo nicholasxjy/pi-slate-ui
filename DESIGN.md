@@ -73,7 +73,7 @@
 
 在 `settings.json` 中设置 `"compact": true`，或用 `/ui-compact on` 在当前会话启用。默认关闭。启用后，用户提示与回复正文保持原有对齐，辅助信息使用低对比度的 `dim`，工具详情按需展开。
 
-- **连续调用共用一行**。全屏模式将相邻的读取、搜索、编辑、命令、Code Mode（含普通失败与子调用错误）、技能读取、已完成的 Agent、MCP 和纯文本插件调用合并。运行时显示 `│ ▸ 6 tool calls · 2 running`，完成后显示 `│ ✓ 6 tool calls · 2 files changed +3 -2`；包含失败命令或 Code Mode 失败时显示 `│ ✗ Ran 4 commands · 1 failed`（保持柔和 `│` 轨道，脚本/命令硬错误使用 `error` 色，仅 Code Mode 子调用错误使用 `warning` 色，按顶层调用计数）。同类调用保留 `Read 2 files`、`Ran 3 commands`、`Ran 2 Code Mode scripts` 等短标签。窄窗先收起文件改动数说明，再收起附加的技能数，优先保留失败个数与增删统计，并在必要时截断主标签以保住失败个数。
+- **连续调用共用一行**。全屏模式将相邻的读取、搜索、编辑、命令、Code Mode（含普通失败与子调用错误）、技能读取、已完成的 Agent、MCP 和纯文本插件调用合并。运行时显示 `│ ▸ 6 tool calls · 2 running`，完成后显示 `│ ✓ 6 tool calls · 2 files changed +3 -2`；命令或 Code Mode 脚本失败时，`✗` 仅出现在失败计数前，如 `│ Ran 4 commands · ✗ 2 failed`（保持柔和 `│` 轨道，脚本/命令硬错误使用 `error` 色，仅 Code Mode 子调用错误使用 `warning` 色，按顶层调用计数）。同类调用保留 `Read 2 files`、`Ran 3 commands`、`Ran 2 Code Mode scripts` 等短标签。窄窗先收起文件改动数说明，再收起附加的技能数，优先保留失败个数与增删统计，并在必要时截断主标签以保住失败个数。
 - **技能计数**。读取 `<名称>/SKILL.md` 时，技能与普通文件分开计数，按各自的原始完整路径去重。纯读取组显示 `Read 2 skills` 或 `Read 3 files · 1 skill`，混合调用组显示 `6 tool calls · 1 skill`。
 - **正文和异常独立显示**。用户输入和模型正文划分不同组。单条孤立失败（无相邻工具或思考）、非执行类失败工具（如 `read`/`edit`/失败 `Agent`）、中断、截断、`fullOutputPath`/`fullOutputError`、图片、Agent 交接和交互式插件控件均保留独立显示。展开包含失败命令的分组时，失败成员保留 `┃ ✗`、错误预览、退出状态及上下留白。常规滚动模式每次调用保留短标题，避免回改终端滚动历史。
 - **展开与恢复**。点击摘要查看步骤，点击成员查看详情，点击 `▾` 组头收起整组。并行调用乱序完成时保留已打开的组和成员。多行纯文本插件消息与记录缩至一行，点击可查看原文。`Ctrl+O` 全局展开工具、插件记录和正常完成的 `Worked for` 耗时，再按一次恢复折叠。

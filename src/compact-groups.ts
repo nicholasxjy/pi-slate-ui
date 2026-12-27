@@ -382,7 +382,7 @@ export function formatCompactGroupRow(
 		: running
 			? theme.fg("accent", "▸ ")
 			: failed > 0
-				? theme.fg(failColor, "✗ ")
+				? ""
 				: theme.fg("dim", "✓ ");
 	const primaryColor: ThemeColor = expanded || running ? "muted" : "dim";
 	const primaryStyled = theme.fg(primaryColor, primary);
@@ -390,7 +390,8 @@ export function formatCompactGroupRow(
 	const diffStyled = (added ? theme.fg("toolDiffAdded", ` +${added}`) : "") +
 		(removed ? theme.fg("toolDiffRemoved", ` -${removed}`) : "");
 	const skillStyled = skills ? theme.fg("dim", ` · ${countLabel(skills, "skill")}`) : "";
-	const failStyled = failed && !running ? theme.fg("dim", " · ") + theme.fg(failColor, `${failed} failed`) : "";
+	const failure = failed ? theme.fg(failColor, `✗ ${failed} failed`) : "";
+	const failStyled = failure ? theme.fg("dim", " · ") + failure : "";
 	const label = glyph + primaryStyled;
 	const full = label + detailStyled + diffStyled + skillStyled + failStyled;
 	if (visibleWidth(full) <= room) return prefix + full;
@@ -411,12 +412,11 @@ export function formatCompactGroupRow(
 		if (avail >= 2) {
 			return prefix + glyph + theme.fg(primaryColor, truncateToWidth(primary, avail, "…")) + failStyled;
 		}
-		// Drop the rail before the failure count. Never put the total call count
-		// next to a failure glyph without enough room to explain it.
-		const failure = glyph + theme.fg(failColor, `${failed} failed`);
-		const failureWidth = visibleWidth(failure);
-		if (failureWidth <= room) return prefix + failure;
-		if (failureWidth <= width) return failure;
+		// Drop the rail, then the expansion arrow, before shortening the failure count.
+		const failureWidth = visibleWidth(glyph + failure);
+		if (failureWidth <= room) return prefix + glyph + failure;
+		if (failureWidth <= width) return glyph + failure;
+		if (expanded && visibleWidth(failure) <= width) return failure;
 		const short = `✗ ${failed}`;
 		return theme.fg(failColor, visibleWidth(short) <= width ? short : "✗");
 	}

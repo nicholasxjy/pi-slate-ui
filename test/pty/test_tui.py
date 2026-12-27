@@ -2339,6 +2339,9 @@ def configure_compact_mode(term):
 
 
 def verify_compact_grouping(term):
+    collapsed = "│ 9 tool calls"
+    summary = f"{collapsed} · 2 files changed +3 -2 · 1 skill · ✗ 1 failed"
+
     def has_failed_bash_output(screen_text):
         lines = [line.rstrip("│┃ ").strip() for line in screen_text.splitlines()]
         return (
@@ -2352,9 +2355,8 @@ def verify_compact_grouping(term):
     term.key("Enter")
     screen = term.wait(
         "compact grouping settled",
-        lambda s: "PTY compact grouping finished" in s and "Worked for" not in s and "│ ✗ 9 tool calls" in s,
+        lambda s: "PTY compact grouping finished" in s and "Worked for" not in s and collapsed in s,
     )
-    summary = "│ ✗ 9 tool calls · 2 files changed +3 -2 · 1 skill · 1 failed"
     assert screen.count(summary) == 1, screen
     assert "Skill pty-skill" not in screen, screen
     assert "sample.txt" not in screen and "◇ Thought" not in screen, screen
@@ -2363,7 +2365,7 @@ def verify_compact_grouping(term):
     assert "cg-thought-marker" not in screen, screen
 
     # Click the 9 tool calls group row -> expands header + folded Thought + tools including failed bash
-    row, line = next((i, l) for i, l in enumerate(screen.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    row, line = next((i, l) for i, l in enumerate(screen.splitlines(), 1) if collapsed in l)
     term.click(line.index("9 tool calls") + 2, row)
     expanded = term.wait(
         "compact group expanded by mouse click",
@@ -2382,12 +2384,12 @@ def verify_compact_grouping(term):
     term.click(l_hdr.index("9 tool calls") + 2, r_hdr)
     term.wait(
         "compact group collapsed by header click",
-        lambda s: "│ ✗ 9 tool calls" in s and "│ ▾ 9 tool calls" not in s and "pty-read-output" not in s and "cg-oops" not in s and "Command exited with code 2" not in s,
+        lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s and "pty-read-output" not in s and "cg-oops" not in s and "Command exited with code 2" not in s,
     )
 
     # Click 9 tool calls -> expand Edit sample.txt -> verify ▾ header stays -> collapse all
     screen_now = term.screen()
-    r_ed, l_ed = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    r_ed, l_ed = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if collapsed in l)
     term.click(l_ed.index("9 tool calls") + 2, r_ed)
     ed_expanded = term.wait(
         "edited group expanded by mouse click",
@@ -2403,13 +2405,13 @@ def verify_compact_grouping(term):
     term.click(l_ed_hdr.index("9 tool calls") + 2, r_ed_hdr)
     term.wait(
         "edited group collapsed by header click",
-        lambda s: "│ ✗ 9 tool calls" in s and "│ ▾ 9 tool calls" not in s and "pty-read-edited" not in s,
+        lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s and "pty-read-edited" not in s,
     )
 
     # Fix 2: independently expanded Thought (Ctrl+E) must stay outside adjacent group
     term.key("C-e")
     indep_exp = term.wait("independent thought expanded", lambda s: "cg-thought-marker" in s)
-    r_exp_i, l_exp_i = next((i, l) for i, l in enumerate(indep_exp.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    r_exp_i, l_exp_i = next((i, l) for i, l in enumerate(indep_exp.splitlines(), 1) if collapsed in l)
     term.click(l_exp_i.index("9 tool calls") + 2, r_exp_i)
     indep_grp = term.wait("group expanded below independent thought", lambda s: "│ ▾ 9 tool calls" in s and "cg-thought-marker" in s)
     indep_lines = indep_grp.splitlines()
@@ -2417,52 +2419,52 @@ def verify_compact_grouping(term):
     time.sleep(0.65)
     r_hdr_i, l_hdr_i = next((i, l) for i, l in enumerate(indep_lines, 1) if "│ ▾ 9 tool calls" in l)
     term.click(l_hdr_i.index("9 tool calls") + 2, r_hdr_i)
-    term.wait("independent thought stays visible after group collapse", lambda s: "│ ✗ 9 tool calls" in s and "cg-thought-marker" in s)
+    term.wait("independent thought stays visible after group collapse", lambda s: collapsed in s and "cg-thought-marker" in s)
     term.key("C-e")
     term.wait("independent thought collapsed", lambda s: "cg-thought-marker" not in s)
 
     # Fix 3: manual group expand followed by global Ctrl+O breaks ALL groups including manually expanded ones
     screen_now = term.screen()
-    r_ed_g, l_ed_g = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    r_ed_g, l_ed_g = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if collapsed in l)
     term.click(l_ed_g.index("9 tool calls") + 2, r_ed_g)
     term.wait("edited group manually expanded before Ctrl+O", lambda s: "│ ▾ 9 tool calls" in s)
     term.key("C-o")
     ctrl_o_exp = term.wait("Ctrl+O global expand breaks all groups", lambda s: "Tool output: expanded" in s and "│ ▾ 9 tool calls" not in s)
-    assert "│ ✗ 9 tool calls" not in ctrl_o_exp and "│ ▾ 9 tool calls" not in ctrl_o_exp, ctrl_o_exp
+    assert collapsed not in ctrl_o_exp and "│ ▾ 9 tool calls" not in ctrl_o_exp, ctrl_o_exp
     term.key("C-o")
-    term.wait("Ctrl+O global collapse restores groups", lambda s: "│ ✗ 9 tool calls" in s and "2 files changed" in s and "1 failed" in s)
+    term.wait("Ctrl+O global collapse restores groups", lambda s: summary in s)
 
     # Narrow 80x24 breakpoint keeps groups readable without overflow and preserves failure count
     term.resize(80, 24)
-    narrow = term.wait("compact 80x24 resize", lambda s: "│ ✗ 9 tool calls" in s and "1 failed" in s and "PTY compact grouping finished" in s)
+    narrow = term.wait("compact 80x24 resize", lambda s: summary in s and "PTY compact grouping finished" in s)
     assert all(len(line) <= 80 for line in narrow.splitlines())
     term.resize(WIDE, HEIGHT)
-    term.wait("compact wide restore", lambda s: "│ ✗ 9 tool calls" in s and "2 files changed" in s and "1 failed" in s)
+    term.wait("compact wide restore", lambda s: summary in s)
 
     # Switch light theme and verify group survives cleanly
     term.type("/ui-theme light")
     term.key("Enter")
-    term.wait("compact light theme", lambda s: "│ ✗ 9 tool calls" in s and "2 files changed" in s and "1 failed" in s)
+    term.wait("compact light theme", lambda s: summary in s)
 
     # Live /ui-compact off / on without /reload
     term.type("/ui-compact off")
     term.key("Enter")
-    term.wait("compact off ungroups live", lambda s: "Worked for" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and "│ ✗ 9 tool calls" not in s)
+    term.wait("compact off ungroups live", lambda s: "Worked for" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and collapsed not in s)
     term.type("/ui-compact on")
     term.key("Enter")
-    term.wait("compact on re-groups live", lambda s: "│ ✗ 9 tool calls" in s and "2 files changed" in s and "1 failed" in s and "cg-oops" not in s)
+    term.wait("compact on re-groups live", lambda s: summary in s and "cg-oops" not in s)
 
     # /reload preserves single grouped rows with no duplicate rows or broken click handlers
     term.type("/reload")
     term.key("Enter")
-    reloaded = term.wait("compact after reload", lambda s: "Reloaded" in s and "│ ✗ 9 tool calls" in s and "PTY compact grouping finished" in s)
+    reloaded = term.wait("compact after reload", lambda s: "Reloaded" in s and collapsed in s and "PTY compact grouping finished" in s)
     assert reloaded.count(summary) == 1, reloaded
-    r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if collapsed in l)
     term.click(l_exp.index("9 tool calls") + 2, r_exp)
     term.wait("compact click works after reload", lambda s: "│ ▾ 9 tool calls" in s and has_failed_bash_output(s))
     time.sleep(0.65)
     term.click(l_exp.index("9 tool calls") + 2, r_exp)
-    term.wait("compact collapses after reload", lambda s: "│ ✗ 9 tool calls" in s and "│ ▾ 9 tool calls" not in s and "cg-oops" not in s and "Command exited with code 2" not in s)
+    term.wait("compact collapses after reload", lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s and "cg-oops" not in s and "Command exited with code 2" not in s)
 
     # Fix 1: clicking a historical group must NOT redirect Ctrl+E away from latest Thought
     (term.workspace / "title-thinking.done").write_text("", encoding="utf-8")
@@ -2474,14 +2476,14 @@ def verify_compact_grouping(term):
     term.key("C-e")
     term.wait("second Ctrl+E collapses latest thought", lambda s: "Analyzing configuration" not in s)
     hist_screen = term.screen()
-    r_hist, l_hist = next((i, l) for i, l in enumerate(hist_screen.splitlines(), 1) if "│ ✗ 9 tool calls" in l)
+    r_hist, l_hist = next((i, l) for i, l in enumerate(hist_screen.splitlines(), 1) if collapsed in l)
     col_hist = l_hist.index("9 tool calls") + 2
     time.sleep(0.65)
     term.click(col_hist, r_hist)
     term.wait("historical group expanded", lambda s: "│ ▾ 9 tool calls" in s)
     time.sleep(0.65)
     term.click(col_hist, r_hist)
-    term.wait("historical group collapsed", lambda s: "│ ✗ 9 tool calls" in s and "│ ▾ 9 tool calls" not in s)
+    term.wait("historical group collapsed", lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s)
     term.key("C-e")
     after_ctrl_e = term.wait("Ctrl+E still expands latest thought", lambda s: "Analyzing configuration" in s)
     assert "cg-thought-marker" not in after_ctrl_e, after_ctrl_e

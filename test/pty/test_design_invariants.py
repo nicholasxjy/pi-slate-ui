@@ -222,15 +222,16 @@ def verify_live_pty_invariants(pi_bin: str):
 
         # Error turn folds edit + failed bash into one compact group row with error count on soft │ rail
         cp.send(b"PTY exercise edit and error\r")
-        cp.wait("compact error turn", lambda t: "Heading One" in t.text() and "│ ✗ 2 tool calls" in t.text() and "Worked for" not in t.text())
+        failure = "✗ 1 failed"
+        summary = f"│ 2 tool calls · 1 file changed +2 -1 · {failure}"
+        cp.wait("compact error turn", lambda t: "Heading One" in t.text() and summary in t.text() and "Worked for" not in t.text())
         r_next = cp.term.find_row("PTY exercise edit and error")
         assert r_next == cp.term.find_row("PTY fixture finished") + 2 and not cp.term.lines()[r_next - 1].strip(), cp.term.text()
-        r_err, c_err, err_cells = cp.term.find_span("│ ✗ 2 tool calls · 1 file changed +2 -1 · 1 failed")
+        r_err, c_err, err_cells = cp.term.find_span(summary)
         assert c_err == 2, f"Compact failed group rail expected at col 2, got {c_err}"
         assert_cells(err_cells[0:1], fg=dark["borderMuted"], label="compact failed group rail │")
-        assert_cells(err_cells[2:3], fg=dark["error"], label="compact failed group glyph ✗")
-        assert_cells(err_cells[4:16], fg=dark["dim"], label="compact failed group label")
-        assert_cells(err_cells[-8:], fg=dark["error"], label="compact failed group count")
+        assert_cells(err_cells[2:14], fg=dark["dim"], label="compact failed group label")
+        assert_cells(err_cells[-display_width(failure):], fg=dark["error"], label="compact failure glyph and count")
         assert "oops" not in cp.term.text() and "Command exited with code 2" not in cp.term.text(), cp.term.text()
 
         # Breakpoint sweep in compact mode (include 38x30 so the failed group row stays visible in-viewport)
@@ -245,7 +246,7 @@ def verify_live_pty_invariants(pi_bin: str):
             for idx, l in enumerate(cur_lines):
                 assert display_width(l) <= cols, f"compact {cols}x{rows} row {idx} overflow: {l!r}"
             if (cols, rows) == (38, 30):
-                assert "1 failed" in cp.term.text(), f"38x30 dropped failure count:\n{cp.term.text()}"
+                assert failure in cp.term.text(), f"38x30 dropped failure count:\n{cp.term.text()}"
 
         # Live /ui-compact off -> expands grouping & spacing immediately without /reload, then /ui-compact on re-folds
         def span_if_visible(term, top_needle, bot_needle):
@@ -264,7 +265,7 @@ def verify_live_pty_invariants(pi_bin: str):
         cp.send(b"/ui-compact on\r")
         cp.wait(
             "compact on live",
-            lambda t: "│ ✓ 5 tool calls" in t.text() and "│ ✗ 2 tool calls" in t.text() and "1 failed" in t.text() and "Command exited with code 2" not in t.text(),
+            lambda t: "│ ✓ 5 tool calls" in t.text() and summary in t.text() and "Command exited with code 2" not in t.text(),
         )
 
     with PiPtySession(pi_bin, cols=80, rows=24, mode="regular", settings={"compact": True}) as reg_cp:
