@@ -435,7 +435,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 	}
 });
 
-test("compact mode gives the answer its own space and restores thinking and elapsed time on demand", () => {
+test("compact keeps replies close to the prompt and restores thinking and elapsed time on demand", () => {
 	const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 	const prevTheme = (globalThis as Record<symbol, unknown>)[THEME_KEY];
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
@@ -481,14 +481,14 @@ test("compact mode gives the answer its own space and restores thinking and elap
 		assert.match(compactUserRows[1], /…/);
 
 		const rows = () => plain(chat.render(80)).slice(user.render(80).length).map(row => row.trim());
-		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
+		assert.deepEqual(rows().slice(0, -1), ["Answer line", ""]);
 		assert.match(rows().at(-1)!, /Next prompt/);
 		const keys = { getUserBindings: () => ({}) } as never;
 		assert.equal(transcript.handleKey("\x05", keys), true);
 		assert.ok(rows().some(line => line.includes("◇ Thought")));
 		assert.ok(rows().some(line => line.endsWith("c")));
 		assert.equal(transcript.handleKey("\x05", keys), true);
-		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
+		assert.deepEqual(rows().slice(0, -1), ["Answer line", ""]);
 		cfg = { enabled: false, streamingPreview: true };
 		transcript.invalidateAll();
 		assert.equal(plain(user.render(80)).length, 3);
@@ -718,7 +718,7 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 		assert.equal(r2.render(100), EMPTY_LINES);
 		assert.equal(m1.render(100), EMPTY_LINES);
 		assert.equal(thStandalone.render(100), EMPTY_LINES);
-		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "", "Done."]);
+		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "Done."]);
 
 		// Clicking collapsed Thought leader expands group showing header + leading Thought + reads + bridge Thought
 		const leaderRendered = plain(thLead.render(100));
@@ -767,11 +767,11 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		for (const c of [first, shell, plugin, answer]) chat.addChild(c);
 		transcript.prepare(undefined);
 		const rows = () => plain(chat.render(80)).map(line => line.trim());
-		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "Result ready"]);
 		plugin.updateResult({ content: [text("plugin done")], details: {}, isError: false });
 		assert.equal(rows()[1], "│ ▸ 3 tool calls · 1 running");
 		shell.updateResult({ content: [text("bad option\nCommand exited with code 1")], details: {}, isError: true });
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
 		assert.doesNotMatch(rows().join("\n"), /bad option|plugin done/);
 
 		const rendered = chat.render(80);
@@ -780,7 +780,7 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		assert.match(expanded, /│ ▾ 3 tool calls · ✗ 1 failed[\s\S]*Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
 
 		chat.handleMouse(makeMouseClick(6, 1, 80, chat.render(80).length));
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
 		transcript.dispose();
 	});
 });
@@ -931,14 +931,15 @@ test("compact grouping keeps sticky-prompt row offsets exact across expand and c
 		const u2Collapsed = pCollapsed.prompts[1].startRow;
 
 		// Expand group via click -> u2 shifts by exactly +3 rows (header + 2 previously hidden followers)
-		r1.handleMouse(makeMouseClick(6, 1, 80, 2));
+		assert.equal(plain(r1.render(80))[0], "  │ ✓ Read 3 files");
+		r1.handleMouse(makeMouseClick(6, 0, 80, 1));
 		doc.render(80);
 		const pExpanded = collectUserPrompts(doc, 80);
 		assert.ok(pExpanded && pExpanded.prompts.length === 2);
 		assert.equal(pExpanded.prompts[1].startRow, u2Collapsed + 3);
 
 		// Collapse back -> u2 returns to exact original row
-		r1.handleMouse(makeMouseClick(6, 1, 80, 3));
+		r1.handleMouse(makeMouseClick(6, 0, 80, 2));
 		doc.render(80);
 		const pBack = collectUserPrompts(doc, 80);
 		assert.ok(pBack && pBack.prompts[1].startRow === u2Collapsed);
@@ -1062,7 +1063,7 @@ test("compact keeps a ten-call turn and its answer within 80x24 using one summar
 
 		const grouped = run(true);
 		const normal = run(false);
-		assert.equal(grouped.t3, 2, "one summary and its leading spacer");
+		assert.equal(grouped.t3, 1, "only the summary separates prompt and answer");
 		assert.ok(normal.t3 > grouped.t3);
 		assert.ok(grouped.total <= 19, "answer and prompt fit in 80x24 with room for the editor");
 	});
@@ -1086,7 +1087,7 @@ test("compact explore grouping distinguishes directories and search scopes from 
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
+		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
 		assert.ok(!lines.some((l) => l.includes("2 files")), lines.join("\n"));
 		transcript.dispose();
 	});
@@ -1864,21 +1865,21 @@ test("compact expanded failed group keeps breathing room, exact click offsets, a
 		const u2Collapsed = pCollapsed.prompts[1].startRow;
 
 		// Expand group via leader header click
-		failLead.handleMouse(makeMouseClick(6, 1, 80, collapsed.length));
+		failLead.handleMouse(makeMouseClick(6, 0, 80, collapsed.length));
 		const expandedLines = plain(doc.render(80));
 		const expandedDelta = expandedLines.length - collapsed.length;
 		const pExpanded = collectUserPrompts(doc, 80);
 		assert.ok(pExpanded && pExpanded.prompts.length === 2);
 		assert.equal(pExpanded.prompts[1].startRow, u2Collapsed + expandedDelta);
 
-		// Click failed member directly below leader header (y = 2) -> expands member
+		// Click failed member directly below leader header (y = 1) -> expands member
 		const failRowInGroup = expandedLines.findIndex(l => l.includes("┃ ✗ Ran Build")) - expandedLines.findIndex(l => l.includes("│ ▾ Ran 2 commands"));
 		assert.equal(failRowInGroup, 1);
-		failLead.handleMouse(makeMouseClick(6, 2, 80, expandedLines.length));
+		failLead.handleMouse(makeMouseClick(6, 1, 80, expandedLines.length));
 		assert.equal((failLead as unknown as { expanded: boolean }).expanded, true);
 
 		// Collapse via leader header -> restores exact sticky-prompt row
-		failLead.handleMouse(makeMouseClick(6, 1, 80, doc.render(80).length));
+		failLead.handleMouse(makeMouseClick(6, 0, 80, doc.render(80).length));
 		doc.render(80);
 		const pBack = collectUserPrompts(doc, 80);
 		assert.ok(pBack && pBack.prompts[1].startRow === u2Collapsed);
@@ -1933,8 +1934,8 @@ test("compact failed group summaries preserve failure counts cleanly across narr
 	}
 });
 
-test("compact loading state stays unchanged while a previous exec call has failed", () => {
-	// streamingPreview: false -> keeps single live row with no premature ✗/failed
+test("compact shows settled failures alongside unfinished calls", () => {
+	// Only settled calls contribute to the failure count.
 	withSlateTheme(() => {
 		const chat = new Container();
 		const tui = makeTui(chat);
@@ -1948,7 +1949,13 @@ test("compact loading state stays unchanged while a previous exec call has faile
 		chat.addChild(b2);
 		transcript.prepare(undefined);
 
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ ▸ 2 tool calls · 1 running"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ▸ 2 tool calls · 1 running · ✗ 1 failed"]);
+		assert.deepEqual(plain(chat.render(38)), ["", "  │ ▸ 1 running · ✗ 1 failed"]);
+		for (let width = 1; width <= 60; width++) {
+			const row = chat.render(width)[1];
+			assert.ok(visibleWidth(row) <= width);
+			assert.match(stripTerminalSequences(row), width >= 10 ? /✗ 1 failed/ : /✗/);
+		}
 		b2.updateResult({ content: [text("ok")], details: {}, isError: false }, false);
 		assert.deepEqual(plain(chat.render(100)), ["", "  │ Ran 2 commands · ✗ 1 failed"]);
 		transcript.dispose();
@@ -2497,6 +2504,42 @@ test("native plugin redraws and initially empty assistant content survive repeat
 		assert.match(plain(chat.render(80)).join(""), /plugin second/);
 		assistant.updateContent(makeAssistantMessage([text("visible answer")], "stop"));
 		assert.match(plain(chat.render(80)).join(""), /visible answer/);
+		transcript.dispose();
+	});
+});
+
+test("compact live output shares short titles, stays clickable and never resizes with each delta", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const config = () => ({ enabled: true, streamingPreview: true });
+		const transcript = makeTranscript(tui, config);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const tool = makeCompactTool("bash", { command: "# Summary: Test\necho results" }, config, tui, { isPartial: true });
+		chat.addChild(new UserMessageComponent("Check", mdTheme, 1));
+		chat.addChild(tool);
+		transcript.prepare(undefined);
+		for (const value of ["ok", "测试👩‍💻".repeat(30), "last"]) {
+			tool.updateResult({ content: [text("first\n" + value)], isError: false }, true);
+			const rows = chat.render(38);
+			assert.equal(rows.length, 2);
+			assert.match(plain(rows)[1], /▸ Running Test · (ok|测试.*…|last)$/);
+			assert.ok(visibleWidth(rows[1]) <= 38);
+			assert.ok(rows[1].includes(testTheme.getFgAnsi("toolOutput")));
+			assert.ok(rows[1].includes(testTheme.getFgAnsi("muted")));
+			assert.ok(!rows[1].includes(testTheme.getFgAnsi("text")));
+		}
+		const narrow = chat.render(24);
+		assert.equal(narrow.length, 3);
+		assert.match(plain(narrow)[2], /last/);
+		const lines = chat.render(38);
+		assert.equal(chat.handleMouse(makeMouseClick(25, 1, 38, lines.length))?.handled, true);
+		assert.match(plain(chat.render(38)).join("\n"), /first[\s\S]+last/);
+		tool.setExpanded(false);
+		tool.updateResult({ content: [text("done")], isError: false }, false);
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Done")], "stop"), false, mdTheme));
+		transcript.prepare(undefined);
+		assert.deepEqual(plain(chat.render(38)).slice(1), ["  │ ✓ Ran Test", "  Done"]);
 		transcript.dispose();
 	});
 });

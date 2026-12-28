@@ -22,6 +22,7 @@ export interface PromptOptions {
 	requestRender?(): void;
 	onSelect?(setExpanded: (open: boolean) => boolean): void;
 	compact?(): boolean;
+	regular?: boolean;
 }
 
 const slashToken = /(?<!\S)\/[^\s/]+(?=\s|$)/gu;
@@ -78,7 +79,9 @@ function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme
 	const markerWidth = bandWidth >= 6 ? 2 : 0;
 	const available = Math.max(1, bandWidth - markerWidth - rightPad);
 	const time = full && clock && available >= 14 ? `  ${clock}` : "";
-	const room = Math.max(1, available - (time ? time.length + 1 : 0));
+	// Skill invocations also use a band in regular mode. Keep their scrollback layout.
+	const tight = compact && !options.regular;
+	const room = tight ? available : Math.max(1, available - (time ? time.length + 1 : 0));
 	const { styled, plain } = promptContent(source, options, theme, full, room);
 	const wrapped = wrapTextWithAnsi(styled.replace(/\n$/, ""), room);
 	if (!full) {
@@ -98,18 +101,21 @@ function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme
 	function row(line: string, index: number) {
 		const bar = markerWidth ? theme.fg("accent", "▎ ") : "";
 		const fitted = truncateToWidth(line, room, "");
-		const gap = index === 0 && time ? " ".repeat(Math.max(0, available - time.length - visibleWidth(fitted))) : "";
-		const tail = index === 0 && time ? gap + theme.fg("dim", time) : "";
+		const gap = index === 0 && time ? available - time.length - visibleWidth(fitted) : -1;
+		const tail = gap >= 0 ? " ".repeat(gap) + theme.fg("dim", time) : "";
 		return band(bar + fitted + "\x1b[39m" + tail);
 	}
 	const all = wrapped.map(row);
 	const maxPreviewLines = compact ? 2 : 3;
-	const estimatedRows = plain.replace(/\n$/, "").split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(visibleWidth(line) / 60)), 0);
-	if (wrapped.length <= maxPreviewLines || estimatedRows <= maxPreviewLines) return { all, preview: all };
+	if (wrapped.length <= maxPreviewLines) return { all, preview: all };
+	if (!tight) {
+		const estimatedRows = plain.replace(/\n$/, "").split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(visibleWidth(line) / 60)), 0);
+		if (estimatedRows <= maxPreviewLines) return { all, preview: all };
+	}
 	const suffix = room > 1 ? " …" : "…";
-	const reduced = room - suffix.length;
+	const reduced = room - visibleWidth(suffix);
 	const lastIdx = maxPreviewLines - 1;
-	const end = reduced ? wrapTextWithAnsi(wrapped[lastIdx].trimEnd(), reduced)[0] : "";
+	const end = reduced > 0 ? wrapTextWithAnsi(wrapped[lastIdx].trimEnd(), reduced)[0] : "";
 	return { all, preview: [...all.slice(0, lastIdx), row(end + theme.fg("dim", suffix), lastIdx)] };
 }
 

@@ -297,6 +297,7 @@ export default function slateUI(pi: ExtensionAPI): void {
 				() => header?.hasSelection ?? false,
 				() => header?.clearSelection(),
 				skillCommands.tokens, skillCommands.hint,
+				() => getCompactConfig().enabled,
 			);
 			if (started !== undefined) syncLiveActivity(ctx);
 			return editor;

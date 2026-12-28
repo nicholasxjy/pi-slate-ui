@@ -573,6 +573,7 @@ export class ThinkingTranscript {
 			requestRender: () => this.tui.requestRender(),
 			onSelect: expand => { this.selectedPrompt = expand; this.selected = undefined; },
 			compact: () => this.compact().enabled,
+			regular: this.tui.mode === "regular",
 		};
 	}
 
@@ -853,14 +854,23 @@ export class ThinkingTranscript {
 			} else {
 				this.assistantThinking.delete(component);
 			}
-			if (framed.size) {
+			if (framed.size || fullscreen) {
+				let beforeText = true;
 				for (const [i, child] of content.children.entries()) {
-					if (!(child instanceof Spacer)) continue;
+					if (!(child instanceof Spacer)) {
+						if (!framed.has(child)) beforeText = false;
+						continue;
+					}
 					const above = framed.get(content.children[i - 1]);
 					const below = framed.get(content.children[i + 1]);
-					if (above || below) content.children[i] = {
-						render: width => below?.suppressed || above?.showSelection(width) || below?.showSelection(width)
-							? EMPTY_LINES : child.render(width),
+					const leading = beforeText && (below !== undefined || content.children[i + 1] instanceof Markdown);
+					if (above || below || leading) content.children[i] = {
+						render: width => {
+							if (below?.suppressed || above?.showSelection(width) || below?.showSelection(width)) return EMPTY_LINES;
+							if (leading && (!above || above.suppressed) && !below?.isExpanded &&
+								this.isCompactGroupingActive() && this.groupTracker.omitLeadingSpace(component)) return EMPTY_LINES;
+							return child.render(width);
+						},
 						invalidate() {},
 					};
 				}
@@ -1100,7 +1110,8 @@ function decorateToolSpacing(
 	const renderTool: Component["render"] = width => {
 		// During a synced frame, collapsed members stay invisible until the next plan.
 		if (frame.grouping && hiddenRevision === groupTracker.planRevision) return EMPTY_LINES;
-		if (frame.grouping ?? groupingActive()) {
+		const grouping = frame.grouping ?? groupingActive();
+		if (grouping) {
 			const role = groupTracker.getRole(chat, component);
 			if (role?.kind === "follower") {
 				if (!role.group.expanded) {
@@ -1134,9 +1145,14 @@ function decorateToolSpacing(
 			lastOrigHeight = cached.lines.length;
 			return cached.lines;
 		}
-		const raw = originalRender.call(component, width);
+		let raw = originalRender.call(component, width);
 		lastOrigHeight = raw.length;
 		const { callRendererComponent: call, resultRendererComponent: result } = host;
+		if (grouping && host.isPartial && !host.expanded && raw.length === 3 && raw[0] === "" &&
+			call instanceof ToolRows && !call.nativeBody && result instanceof ToolRows && !isFailedTool(component)) {
+			const inline = result.inlinePreview(raw[1], width);
+			if (inline) raw = ["", inline];
+		}
 		// Pi rebuilds the self-render container on updateDisplay. Keep only its
 		// last folded Slate result. Native controls and images redraw independently.
 		if (!isCompact && wrappedUpdateDisplay && originalRender === ToolExecutionComponent.prototype.render &&
@@ -1148,6 +1164,10 @@ function decorateToolSpacing(
 		if (!isCompact || !raw.length || raw[0] !== "" || isFailedTool(component)) {
 			strippedLead = false;
 			return raw;
+		}
+		if (grouping) {
+			strippedLead = groupTracker.omitLeadingSpace(component);
+			return strippedLead ? raw.slice(1) : raw;
 		}
 		let idx = chat.children.indexOf(component) - 1;
 		while (idx >= 0 && isEmptyAssistantFn(chat.children[idx])) idx--;

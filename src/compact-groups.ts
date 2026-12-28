@@ -1,4 +1,4 @@
-import { AssistantMessageComponent, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { type Component, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { hasPluginAlert } from "./tool-body.ts";
@@ -148,9 +148,11 @@ function eligibleTool(component: Component, groupRunning: boolean, options: Comp
 export function computeCompactGroups(
 	children: readonly Component[],
 	options: CompactGroupOptions,
-): { roles: Map<Component, CompactMemberRole>; groups: CompactGroup[] } {
+) {
 	const roles = new Map<Component, CompactMemberRole>();
 	const groups: CompactGroup[] = [];
+	const tight = new Set<Component>();
+	const singles = new Set<Component>();
 	const memberToGroup = new Map<Component, CompactGroup>();
 
 	const groupRunning = options.groupRunning();
@@ -171,6 +173,8 @@ export function computeCompactGroups(
 		if (run.members.length >= 2) {
 			groups.push(run);
 			for (const member of run.members) memberToGroup.set(member, run);
+		} else if (!options.isFailedTool(run.tools[0])) {
+			singles.add(run.tools[0]);
 		}
 		run = undefined;
 	};
@@ -260,26 +264,34 @@ export function computeCompactGroups(
 	}
 	flushRun();
 
-	// Only consecutive tool rows (including group summaries) share a tight boundary.
-	let previousIsTool = false;
+	// A prompt band or folded row already separates the following reply. Plan
+	// this per component so mouse hit testing and sticky prompts see the same rows.
+	let previous: "prompt" | "summary" | "tool" | "thought" | undefined;
 	for (const child of children) {
 		if (options.isEmptyAssistant(child)) continue;
+		const previousIsTool = previous === "summary" || previous === "tool";
 		const group = memberToGroup.get(child);
 		if (group) {
 			const childIsFailed = child instanceof ToolExecutionComponent && options.isFailedTool(child);
 			if (child === group.members[0]) {
-				roles.set(child, { kind: "leader", group, needsLeadSpacer: !previousIsTool });
+				roles.set(child, { kind: "leader", group, needsLeadSpacer: !previousIsTool && previous !== "prompt" });
 			} else {
 				const needsLeadSpacer = !previousIsTool || child instanceof AssistantMessageComponent || childIsFailed;
 				roles.set(child, { kind: "follower", group, needsLeadSpacer });
 			}
-			previousIsTool = !group.expanded || (child instanceof ToolExecutionComponent && !childIsFailed);
+			previous = !group.expanded ? "summary" : child instanceof ToolExecutionComponent && !childIsFailed ? "tool" : undefined;
+		} else if (child instanceof AssistantMessageComponent) {
+			if (previous === "prompt" || previous === "summary") tight.add(child);
+			previous = !groupRunning && options.isThoughtOnlyCollapsed(child) ? "thought" : undefined;
+		} else if (child instanceof ToolExecutionComponent && !options.isFailedTool(child)) {
+			if (previous) tight.add(child);
+			previous = singles.has(child) ? "summary" : "tool";
 		} else {
-			previousIsTool = child instanceof ToolExecutionComponent && !options.isFailedTool(child);
+			previous = child instanceof UserMessageComponent ? "prompt" : undefined;
 		}
 	}
 
-	return { roles, groups };
+	return { roles, groups, tight };
 }
 
 function countLabel(count: number, noun: string): string {
@@ -290,11 +302,17 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	const count = tools.length;
 	const calls = countLabel(count, "tool call");
 	let running = 0;
+	let failed = 0;
+	let hasHardError = false;
 	const skillPaths = new Set<string>();
 	const readPaths = new Set<string>();
 	for (const tool of tools) {
 		const host = toolInternals(tool);
 		if (host.isPartial) running++;
+		else if (host.result?.isError) {
+			hasHardError = true;
+			failed++;
+		} else if (host.result && hasCodemodeSubcallError(host.toolName ?? "", host.result)) failed++;
 		if (count === 1 || host.toolName !== "read") continue;
 		const file = rawToolPath(tool);
 		if (skillNameFromPath(file)) skillPaths.add(file);
@@ -303,23 +321,16 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	let skills = skillPaths.size;
 	if (running) {
 		const label = count === 1 ? singleToolLabel(tools[0]) : `${calls} · ${running} running`;
-		return { primary: label, running, skills, failed: 0, hasHardError: false, changes: "", added: 0, removed: 0 };
+		return { primary: label, running, skills, failed, hasHardError, changes: "", added: 0, removed: 0 };
 	}
 
 	const changed = new Set<string>();
 	let edits = 0;
 	let added = 0;
 	let removed = 0;
-	let failed = 0;
-	let hasHardError = false;
 	for (const tool of tools) {
 		const host = toolInternals(tool);
 		const toolName = host.toolName ?? "";
-		if (host.result) {
-			const isHardError = Boolean(host.result.isError);
-			if (isHardError) hasHardError = true;
-			if (isHardError || hasCodemodeSubcallError(toolName, host.result)) failed++;
-		}
 		if (!MUTATE_TOOLS.has(toolName)) continue;
 		edits++;
 		const file = rawToolPath(tool);
@@ -384,17 +395,23 @@ export function formatCompactGroupRow(
 			: failed > 0
 				? ""
 				: theme.fg("dim", "✓ ");
-	const primaryColor: ThemeColor = expanded || running ? "muted" : "dim";
+	const primaryColor: ThemeColor = running ? "toolOutput" : expanded ? "muted" : "dim";
 	const primaryStyled = theme.fg(primaryColor, primary);
 	const detailStyled = changes ? theme.fg("dim", changes) : "";
-	const diffStyled = (added ? theme.fg("toolDiffAdded", ` +${added}`) : "") +
-		(removed ? theme.fg("toolDiffRemoved", ` -${removed}`) : "");
+	const diffStyled = (added ? theme.fg(expanded ? "toolDiffAdded" : "muted", ` +${added}`) : "") +
+		(removed ? theme.fg(expanded ? "toolDiffRemoved" : "muted", ` -${removed}`) : "");
 	const skillStyled = skills ? theme.fg("dim", ` · ${countLabel(skills, "skill")}`) : "";
-	const failure = failed ? theme.fg(failColor, `✗ ${failed} failed`) : "";
+	const failure = failed ? theme.style(theme.fg(failColor, `✗ ${failed} failed`), { bold: true }) : "";
 	const failStyled = failure ? theme.fg("dim", " · ") + failure : "";
 	const label = glyph + primaryStyled;
 	const full = label + detailStyled + diffStyled + skillStyled + failStyled;
 	if (visibleWidth(full) <= room) return prefix + full;
+	if (running && group.tools.length > 1) {
+		const live = label + failStyled;
+		if (visibleWidth(live) <= room) return prefix + live;
+		const counts = glyph + theme.fg(primaryColor, `${running} running`) + failStyled;
+		if (visibleWidth(counts) <= room) return prefix + counts;
+	}
 	if (detailStyled && skillStyled) {
 		const withoutFiles = label + diffStyled + skillStyled + failStyled;
 		if (visibleWidth(withoutFiles) <= room) return prefix + withoutFiles;
@@ -416,7 +433,7 @@ export function formatCompactGroupRow(
 		const failureWidth = visibleWidth(glyph + failure);
 		if (failureWidth <= room) return prefix + glyph + failure;
 		if (failureWidth <= width) return glyph + failure;
-		if (expanded && visibleWidth(failure) <= width) return failure;
+		if (visibleWidth(failure) <= width) return failure;
 		const short = `✗ ${failed}`;
 		return theme.fg(failColor, visibleWidth(short) <= width ? short : "✗");
 	}
@@ -442,6 +459,7 @@ export class CompactGroupTracker {
 	private expandedByTool = new WeakMap<ToolExecutionComponent, ExpandedGroupState>();
 	private readonly rowCaches = new WeakMap<Component, RowCacheEntry>();
 	private planRoles = new Map<Component, CompactMemberRole>();
+	private tight = new Set<Component>();
 	private dirty = true;
 	private inFrame = false;
 	private lastChildrenRef?: readonly Component[];
@@ -488,6 +506,7 @@ export class CompactGroupTracker {
 
 	dispose(): void {
 		this.planRoles.clear();
+		this.tight.clear();
 		this.expandedByTool = new WeakMap();
 		this.invalidate();
 		this.inFrame = false;
@@ -517,7 +536,7 @@ export class CompactGroupTracker {
 		const children = chat.children;
 		const groupRunning = this.options.groupRunning();
 		if (!this.needsSync(children, groupRunning)) return;
-		const { roles, groups } = computeCompactGroups(children, this.getFullOptions(groupRunning));
+		const { roles, groups, tight } = computeCompactGroups(children, this.getFullOptions(groupRunning));
 		// Propagate expanded group identity to any newly merged parallel tools and newly absorbed thoughts.
 		for (const group of groups) {
 			if (group.expanded && group.expandedState) {
@@ -530,6 +549,7 @@ export class CompactGroupTracker {
 			}
 		}
 		this.planRoles = roles;
+		this.tight = tight;
 		this.dirty = false;
 		this.revision++;
 		this.lastGroupRunning = groupRunning;
@@ -551,6 +571,10 @@ export class CompactGroupTracker {
 	getRole(chat: { children: readonly Component[] }, component: Component): CompactMemberRole | undefined {
 		if (!this.inFrame) this.sync(chat);
 		return this.planRoles.get(component);
+	}
+
+	omitLeadingSpace(component: Component): boolean {
+		return this.tight.has(component);
 	}
 
 	setGroupExpanded(group: CompactGroup, expanded: boolean): void {

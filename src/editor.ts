@@ -44,6 +44,11 @@ function activityFrame(now: number): string {
 	return frames[Math.floor(now / intervalMs) % frames.length];
 }
 
+function activityElapsed(now: number, since: number): string {
+	const seconds = Math.max(0, (now - since) / 1000);
+	return `${seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds)}s`;
+}
+
 function sgrResetsForegroundSpan(line: string, start: number, end: number): boolean {
 	if (start === end) return true;
 	let resets = false;
@@ -310,6 +315,7 @@ export class SlateEditor extends CustomEditor {
 	private readonly clearWelcomeSelection?: () => void;
 	private readonly getSkillTokens?: () => ReadonlySet<string>;
 	private readonly getSkillHint?: (token: string) => string | undefined;
+	private readonly compact?: () => boolean;
 	private readonly hostKeys: KeybindingsManager;
 	private thinkingSince?: number;
 	private requestThinkingFrame?: () => void;
@@ -339,6 +345,7 @@ export class SlateEditor extends CustomEditor {
 		isWelcomeSelected?: () => boolean, clearWelcomeSelection?: () => void,
 		getSkillTokens?: () => ReadonlySet<string>,
 		getSkillHint?: (token: string) => string | undefined,
+		compact?: () => boolean,
 	) {
 		const nativeScroll: { text?: string } = {};
 		super(tui, {
@@ -358,6 +365,7 @@ export class SlateEditor extends CustomEditor {
 		this.clearWelcomeSelection = clearWelcomeSelection;
 		this.getSkillTokens = getSkillTokens;
 		this.getSkillHint = getSkillHint;
+		this.compact = compact;
 		this.hostKeys = keybindings;
 		this.nativeScroll = nativeScroll;
 	}
@@ -558,28 +566,35 @@ export class SlateEditor extends CustomEditor {
 
 	private renderThinkingStatus(width: number, theme: Theme, since: number): string {
 		const now = performance.now();
-		const seconds = (now - since) / 1000;
-		const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
 		// A startup turn can begin before Pi subscribes its own working indicator.
 		if (!this.indicator) this.requestThinkingFrame?.();
 		const label = this.indicator?.renderInBorder(width)
 			?? theme.fg("accent", activityFrame(now)) + theme.fg("muted", " Thinking…");
-		return label + theme.fg("dim", ` ${elapsed}s`);
+		return label + theme.fg("dim", ` ${activityElapsed(now, since)}`);
 	}
 
-	private renderFrameStatus(ruleWidth: number, theme: Theme, showThinkingStatus: boolean): Row[] {
+	private renderFrameStatus(ruleWidth: number, theme: Theme, showThinkingStatus: boolean, compact: boolean): string {
+		if (compact) {
+			// The transcript carries the phase. Keep the clock on the rule so
+			// starting or finishing a turn never changes the editor height.
+			const since = showThinkingStatus ? this.thinkingSince : this.activitySince;
+			if (since === undefined) return "";
+			if (showThinkingStatus && !this.indicator) this.requestThinkingFrame?.();
+			const now = performance.now();
+			const timer = theme.fg("accent", activityFrame(now)) + theme.fg("muted", ` ${activityElapsed(now, since)}`);
+			return visibleWidth(timer) + 4 <= ruleWidth ? timer : "";
+		}
 		// Keep the original narrow-screen cutoffs for thinking and tool activity.
 		if (showThinkingStatus && this.thinkingSince !== undefined) {
 			const label = this.renderThinkingStatus(Math.max(4, ruleWidth - 10), theme, this.thinkingSince);
-			return visibleWidth(label) + 8 <= ruleWidth ? [{ text: FRAME_MARGIN + label }] : [];
+			return visibleWidth(label) + 8 <= ruleWidth ? label : "";
 		}
-		if (this.activitySince === undefined || !this.activityLabel) return [];
+		if (this.activitySince === undefined || !this.activityLabel) return "";
 		const now = performance.now();
 		const spinner = activityFrame(now);
-		const seconds = Math.max(0, (now - this.activitySince) / 1000);
-		const elapsed = seconds < 10 ? seconds.toFixed(1) : Math.floor(seconds);
-		const label = `${theme.fg("accent", spinner)} ${theme.fg("muted", this.activityLabel)}${theme.fg("dim", ` · ${elapsed}s`)}`;
-		return visibleWidth(label) + 10 <= ruleWidth ? [{ text: FRAME_MARGIN + label }] : [];
+		const elapsed = activityElapsed(now, this.activitySince);
+		const label = `${theme.fg("accent", spinner)} ${theme.fg("muted", this.activityLabel)}${theme.fg("dim", ` · ${elapsed}`)}`;
+		return visibleWidth(label) + 10 <= ruleWidth ? label : "";
 	}
 
 	private renderBottomHairline(
@@ -642,7 +657,9 @@ export class SlateEditor extends CustomEditor {
 		if (!this.isShowingAutocomplete()) this.fileTotal = undefined;
 		const popup = this.isShowingAutocomplete() ? this.popupState : undefined;
 		const ruleWidth = width - FRAME_MARGIN.length * 2;
-		const status = this.framed ? this.renderFrameStatus(ruleWidth, theme, showThinkingStatus) : [];
+		const compact = this.framed && this.compact?.() === true;
+		const label = this.framed ? this.renderFrameStatus(ruleWidth, theme, showThinkingStatus, compact) : "";
+		const status = !compact && label ? [{ text: FRAME_MARGIN + label }] : [];
 		const editorHeight = this.framed && popup?.items.length && menu.length
 			? this.fullscreenEditorHeight(width) - status.length : Infinity;
 		let visibleBody = native.slice(1, bottom);
@@ -711,10 +728,12 @@ export class SlateEditor extends CustomEditor {
 			...row, text: " ".repeat(this.textColumn) + row.text + FRAME_MARGIN,
 		}));
 		this.frameTopRow = displayedMenu.length + status.length;
+		const clock = compact && label ? label + " " : "";
+		const rule = frameBorder("─".repeat(ruleWidth - visibleWidth(clock)));
 		return [
 			...displayedMenu,
 			...status,
-			{ ...topBorder, text: `${FRAME_MARGIN}${frameBorder("─".repeat(ruleWidth))}${FRAME_MARGIN}` },
+			{ ...topBorder, text: FRAME_MARGIN + clock + rule + FRAME_MARGIN },
 			...lines,
 			{ ...bottomBorder, text: this.renderBottomHairline(ruleWidth, frameBorder, theme, isBash, isNoContextBash) },
 		];

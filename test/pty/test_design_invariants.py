@@ -49,13 +49,15 @@ def quantize_256(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
     return min(XTERM_256, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb, c)))
 
 
-def sim_deutan(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+def simulate_cvd(rgb: tuple[int, int, int], kind: str) -> tuple[int, int, int]:
     r, g, b = (srgb_to_lin(c) for c in rgb)
 
     def to_srgb(v: float) -> int:
         v = max(0.0, min(1.0, v))
         return int(round((12.92 * v if v <= 0.0031308 else 1.055 * (v ** (1 / 2.4)) - 0.055) * 255))
 
+    if kind == "protanopia":
+        return (to_srgb(0.567 * r + 0.433 * g), to_srgb(0.558 * r + 0.442 * g), to_srgb(0.242 * g + 0.758 * b))
     return (to_srgb(0.625 * r + 0.375 * g), to_srgb(0.700 * r + 0.300 * g), to_srgb(0.300 * g + 0.700 * b))
 
 
@@ -112,12 +114,48 @@ def verify_static_theme_science():
             f"muted={lc256('muted'):.1f}, dim={lc256('dim'):.1f}"
         )
 
-        # Deuteranopia CVD diff separation >= 100
-        d_add = sim_deutan(hex_to_rgb(colors["toolDiffAdded"]))
-        d_rem = sim_deutan(hex_to_rgb(colors["toolDiffRemoved"]))
-        dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(d_add, d_rem)))
-        assert dist >= 100.0, f"{name} deuteranopia diff separation {dist:.1f} < 100"
+        for kind in ("deuteranopia", "protanopia"):
+            added = simulate_cvd(hex_to_rgb(colors["toolDiffAdded"]), kind)
+            removed = simulate_cvd(hex_to_rgb(colors["toolDiffRemoved"]), kind)
+            dist = math.dist(added, removed)
+            assert dist >= 100.0, f"{name} {kind} diff separation {dist:.1f} < 100"
     print("PASS: static OKLCH / APCA / 256-color / CVD invariants")
+
+
+def verify_compact_256(pi_bin: str, light: bool):
+    # Pi's cube/grayscale selection differs from nearest RGB. Measure the SGR
+    # actually received by a terminal with the palette's reference background.
+    canvas = hex_to_rgb("#FAFAF8" if light else "#121418")
+    with PiPtySession(pi_bin, cols=80, rows=40, light_terminal=light, truecolor=False, settings={"compact": True}) as cp:
+        cp.wait("compact 256 welcome", lambda t: "Resume session" in t.text())
+        cp.send(b"PTY exercise \xe7\x95\x8c\xe4\xb8\xad\xe8\xaa\x9e\r")
+        cp.wait("compact reply", lambda t: "PTY fixture finished" in t.text())
+        cp.send(b"PTY exercise edit and error\r")
+        cp.wait("compact edit", lambda t: "Heading One" in t.text() and "+2 -1" in t.text())
+
+        def contrast(span):
+            fg = cp.term.find_span(span)[2][0][1]
+            assert fg and fg.startswith("idx:"), (span, fg)
+            index = int(fg[4:])
+            assert 16 <= index < 256, (span, fg)
+            return abs(apca_lc(XTERM_256[index - 16], canvas))
+
+        body, diff, summary = map(contrast, ("PTY fixture finished", "+2 -1", "5 tool calls"))
+        assert diff > summary + 5, (light, diff, summary)
+        (cp.ws / "pty-shell-wave.sh").write_text(
+            'if [ "$1" = shell ]; then exit 2; fi\n'
+            'for i in $(seq 1 100); do [ -e release ] && exit 0; sleep 0.05; done\n',
+            encoding="utf-8",
+        )
+        cp.send(b"PTY exercise title\r")
+        try:
+            cp.wait("partial failure stays visible", lambda t: "1 running · ✗ 1 failed" in t.text())
+            live = contrast("1 running")
+            assert body > live > diff, (light, body, live, diff)
+            assert cp.term.find_row("❯") == cp.term.rows - 4, cp.term.text()
+        finally:
+            (cp.ws / "release").touch()
+        cp.wait("parallel work settled", lambda t: "Ran 2 commands · ✗ 1 failed" in t.text())
 
 
 def verify_live_pty_invariants(pi_bin: str):
@@ -218,7 +256,8 @@ def verify_live_pty_invariants(pi_bin: str):
         assert_cells(cmd_cells[2:3], fg=dark["dim"], label="compact group check ✓")
         assert_cells(cmd_cells[4:], fg=dark["dim"], label="compact group label")
         r_finished = cp.term.find_row("PTY fixture finished")
-        assert r_finished == r_cmds + 2 and not cp.term.lines()[r_finished - 1].strip(), cp.term.text()
+        assert r_cmds == cp.term.find_row("PTY exercise") + 1 and r_finished == r_cmds + 1, cp.term.text()
+        assert_cells(cp.term.find_span("PTY fixture finished")[2], fg=dark["text"], label="compact answer")
 
         # Error turn folds edit + failed bash into one compact group row with error count on soft │ rail
         cp.send(b"PTY exercise edit and error\r")
@@ -231,7 +270,8 @@ def verify_live_pty_invariants(pi_bin: str):
         assert c_err == 2, f"Compact failed group rail expected at col 2, got {c_err}"
         assert_cells(err_cells[0:1], fg=dark["borderMuted"], label="compact failed group rail │")
         assert_cells(err_cells[2:14], fg=dark["dim"], label="compact failed group label")
-        assert_cells(err_cells[-display_width(failure):], fg=dark["error"], label="compact failure glyph and count")
+        assert_cells(cp.term.find_span("+2 -1")[2], fg=dark["muted"], label="quiet change totals")
+        assert_cells(err_cells[-display_width(failure):], fg=dark["error"], bold=True, label="compact failure glyph and count")
         assert "oops" not in cp.term.text() and "Command exited with code 2" not in cp.term.text(), cp.term.text()
 
         # Breakpoint sweep in compact mode (include 38x30 so the failed group row stays visible in-viewport)
@@ -273,6 +313,8 @@ def verify_live_pty_invariants(pi_bin: str):
         for idx, l in enumerate(reg_cp.term.lines()):
             assert display_width(l) <= 80, f"compact regular row {idx} overflow"
 
+    for light_terminal in (False, True):
+        verify_compact_256(pi_bin, light_terminal)
     print("PASS: live PTY layout, native bg, chrome budget, statusline breakpoints, compact mode, and dark/light invariants")
 
 

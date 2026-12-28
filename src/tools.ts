@@ -904,6 +904,7 @@ type Block = {
 	background?: ThemeBg;
 	diff?: boolean;
 	native?: NativeToolBody;
+	inlinePreview?: boolean;
 	numbered?: boolean;
 	header?: readonly HeaderSpan[];
 	shell?: "bash" | "powershell";
@@ -1580,7 +1581,7 @@ export class ToolRows implements Component {
 					value.headLines !== old.headLines || value.tailLines !== old.tailLines ||
 					value.color !== old.color || value.rail !== old.rail ||
 					value.background !== old.background || value.diff !== old.diff ||
-					value.numbered !== old.numbered || value.shell !== old.shell ||
+					value.numbered !== old.numbered || value.shell !== old.shell || value.inlinePreview !== old.inlinePreview ||
 					value.clipped !== old.clipped || value.keepEnd !== old.keepEnd ||
 					value.tailCutLine !== old.tailCutLine || value.tailCutOffsetFromEnd !== old.tailCutOffsetFromEnd ||
 					!headerEqual(value.header, old.header)
@@ -1646,6 +1647,15 @@ export class ToolRows implements Component {
 
 	get staticTheme(): Theme | undefined {
 		return this.nativeBody || this.activity ? undefined : this.theme;
+	}
+
+	inlinePreview(header: string, width: number): string | undefined {
+		const line = this.blocks[0];
+		if (!this.theme || this.nativeBody || !line?.inlinePreview) return;
+		// Base the split on the stable title, not the changing length of live output.
+		const room = width - visibleWidth(header) - 5; // separator and right inset
+		if (room < Math.max(12, Math.floor(width / 3))) return;
+		return header + this.theme.fg("dim", " · ") + this.theme.fg(line.color, fitPlainLine(line.text, room).text);
 	}
 
 	render(width: number): string[] {
@@ -2054,6 +2064,7 @@ function buildCallHeader(
 	folded = false,
 	summary?: ToolSummary,
 	compact = false,
+	fullscreen = false,
 ): HeaderSpan[] {
 	const running = toolRunning(context);
 	const info = compact ? undefined : headline(name, args, context.cwd, running ? "Running" : context.isPartial ? "Run" : "Ran");
@@ -2067,10 +2078,11 @@ function buildCallHeader(
 	const rest = text.slice(verb.length);
 
 	if (compact && context.isPartial) {
-		return [{ text: glyph, color: "accent" }, { text, color: "muted" }];
+		return [{ text: glyph, color: "accent" }, { text, color: fullscreen ? "toolOutput" : "muted" }];
 	}
 	if (folded) {
 		const checkColor: ThemeColor = !compact && (name === "edit" || name === "write") ? "success" : "dim";
+		const quietDiff = compact && fullscreen;
 		const spans: HeaderSpan[] = [
 			{ text: glyph, color: checkColor },
 			{ text: verb, color: compact ? "dim" : "muted" },
@@ -2080,12 +2092,12 @@ function buildCallHeader(
 			const content = string(args.content);
 			if (content) {
 				const count = content.replace(/\r?\n$/, "").split(/\r?\n/).length;
-				spans.push({ text: ` +${count}`, color: "toolDiffAdded" });
+				spans.push({ text: ` +${count}`, color: quietDiff ? "muted" : "toolDiffAdded" });
 			}
 		} else if (name === "edit" && summary?.editDiff) {
 			const { added, removed } = summary.editDiff;
-			if (added > 0) spans.push({ text: ` +${added}`, color: "toolDiffAdded" });
-			if (removed > 0) spans.push({ text: ` -${removed}`, color: "toolDiffRemoved" });
+			if (added > 0) spans.push({ text: ` +${added}`, color: quietDiff ? "muted" : "toolDiffAdded" });
+			if (removed > 0) spans.push({ text: ` -${removed}`, color: quietDiff ? "muted" : "toolDiffRemoved" });
 		} else if (name === "bg_run" && summary?.startedId) {
 			spans.push({ text: ` · ${summary.startedId}`, color: "dim" });
 		} else if (name === "codemode" && summary?.codemodeCalls) {
@@ -2690,7 +2702,7 @@ function renderers(
 				const quiet = isCompact && !context.expanded && !effectiveFailed;
 				const folded = !context.expanded && !context.isPartial && !effectiveFailed && (!hasNativeUi || quiet);
 				// Custom call renderers control which arguments are safe to display.
-				const header = buildCallHeader(name, body ? {} : args, theme, context, folded, summary, quiet);
+				const header = buildCallHeader(name, body ? {} : args, theme, context, folded, summary, quiet, full);
 				const blocks = [block(header.map((s) => s.text).join(""), "toolTitle", { header })];
 				if (body) {
 					if (!quiet || !isPassivePluginText(body.component)) blocks.push(block("", "toolOutput", { native: body, rail: "borderMuted" }));
@@ -2819,9 +2831,11 @@ function renderers(
 				// Metadata stays available in the expanded and completed views.
 				const lastCall = codemode?.blocks.at(-1);
 				const line = summary?.text ?? (hideOutput ? "" : lastNonEmptyTailLine(result.content));
-				const live = lastCall?.header ? lastCall : line ? block(line, summary?.color ?? color, { background }) : undefined;
+				const live = lastCall?.header ? lastCall : line ? block(line, summary?.color ?? (framed ? "muted" : color), {
+					background, inlinePreview: framed && !summary,
+				}) : undefined;
 				return rows(theme, context, live ? [live] : [], framed, true, {
-					separateResult: true, suppressSeparator: true, frameColor: summary?.color ?? "accent",
+					separateResult: true, suppressSeparator: true, quiet: framed, frameColor: summary?.color ?? "borderMuted",
 					codemodeCache: codemode?.cache, requestFrame,
 				});
 			}

@@ -80,11 +80,13 @@ You can also customize individual settings. Each field is optional and the examp
 
 ### Compact mode
 
-Compact mode keeps prompts and replies in view. In fullscreen, consecutive tool and plugin calls share a single dim row, even when the work moves from reading files to editing them and running checks. A row might show `│ ▸ 6 tool calls · 2 running`, then `│ ✓ 6 tool calls · 2 files changed +3 -2`. When grouped commands or Code Mode scripts fail, the summary shows `✗` only before the failure count (`│ Ran 4 commands · ✗ 2 failed`). Expand the group to see full error details. Each assistant reply starts a new section. Regular mode keeps individual short rows to preserve terminal scrollback.
+In fullscreen, compact mode keeps the prompt, tool summary and reply together. A blank line separates turns. The activity timer shares the editor’s top rule, so the editor stays in place when a turn starts or finishes. Regular mode keeps individual short rows to preserve terminal scrollback.
+
+Consecutive tool and plugin calls share a row. Running titles stand out above previews and completed summaries. If a command or Code Mode script fails while other calls are still running, the group shows both counts, for example `│ ▸ 1 running · ✗ 1 failed`. The failure count stays bold. Change totals keep their signs and use neutral ink until you expand the group.
 
 - Groups count reads of `<name>/SKILL.md` separately from ordinary files, as in `Read 2 skills` or `Read 3 files · 1 skill`. Repeated reads of the same path count as one skill.
 - Click a group to see the steps, then click a step for details. Click the `▾` header to close the group. `Ctrl+O` expands or collapses tool output, plugin records and the elapsed time for completed turns.
-- Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Long fullscreen prompts preview two lines.
+- Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Fullscreen prompts preview up to two wrapped lines. The timestamp appears only when it fits on the first line.
 - Multiline plugin text folds to a clickable preview. Standalone single failures, non-command failures, interruptions, truncation notices (including saved output paths), interactive controls, and images stay visible.
 
 To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
@@ -107,7 +109,7 @@ To also preview live output, use an object.
 ```
 
 - Compact mode is off when `compact` is omitted. An object enables it unless you set `enabled` to `false`.
-- `streamingPreview` defaults to `false`. Set it to `true` to keep running tools separate and show up to one extra line of live output or thinking. Native plugin controls keep their own layout.
+- `streamingPreview` defaults to `false`. Set it to `true` to keep running tools separate. In fullscreen, plain output shares the title row when space allows. Longer titles, tool status and thinking can use one extra preview line. Click to see the full output. Native plugin controls keep their own layout.
 
 Use `/ui-compact` (`on`, `off`, or no argument to toggle) to switch compact mode live in the current session without `/reload`.
 

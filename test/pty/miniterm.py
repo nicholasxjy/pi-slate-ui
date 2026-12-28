@@ -240,6 +240,7 @@ class PiPtySession:
         tools: str = "read,bash,edit,codemode",
         editor_padding_x: int = 0,
         light_terminal: bool = False,
+        truecolor: bool = True,
         mode: str = "fullscreen",
         settings: dict | None = None,
     ):
@@ -277,6 +278,8 @@ class PiPtySession:
         }
         if light_terminal:
             env["COLORFGBG"] = "0;15"
+        if not truecolor:
+            env["PI_TRUE_COLOR"] = "0"
         self.proc = subprocess.Popen(
             [
                 pi_bin,

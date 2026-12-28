@@ -13,8 +13,9 @@ import { SlateEditor } from "../src/editor.ts";
 const commandFg = "\x1b[38;2;155;157;246m";
 const [fakeCursorStart, fakeCursorEnd] = renderFakeCursor(" ").split(" ");
 
-function makeEditor(theme: Theme, { mode = "fullscreen", rows = 40, getSkillTokens, getSkillHint, keybindings }: {
+function makeEditor(theme: Theme, { mode = "fullscreen", rows = 40, getSkillTokens, getSkillHint, keybindings, compact }: {
 	mode?: TuiMode;
+	compact?: () => boolean;
 	rows?: number;
 	getSkillTokens?: () => ReadonlySet<string>;
 	getSkillHint?: (token: string) => string | undefined;
@@ -45,7 +46,7 @@ function makeEditor(theme: Theme, { mode = "fullscreen", rows = 40, getSkillToke
 		matches: () => false,
 	} as unknown as KeybindingsManager;
 	const editor = new SlateEditor(tui, editorTheme, (keybindings ?? keys) as KeybindingsManager, () => theme,
-		undefined, undefined, undefined, undefined, getSkillTokens, getSkillHint);
+		undefined, undefined, undefined, undefined, getSkillTokens, getSkillHint, compact);
 	editor.focused = true;
 	return editor;
 }
@@ -763,6 +764,41 @@ test("fullscreen activity sits left above the full hairline and takes no row whe
 	editor.setThinkingSince(undefined);
 	editor.setActivity(undefined);
 	assert.deepEqual(editor.render(80), idle);
+});
+
+test("compact activity shares the top rule without moving the cursor, shell label or menu", async t => {
+	t.mock.method(performance, "now", () => 1000);
+	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
+	let enabled = true;
+	const editor = makeEditor(theme, { compact: () => enabled });
+	editor.setText("!!echo");
+	const idle = editor.render(38);
+	editor.setActivity("Running 2 tools", 0);
+	const active = editor.render(38);
+	assert.deepEqual(active.slice(1), idle.slice(1));
+	assert.match(stripTerminalSequences(active[0]), /^  ✳ 1\.0s ─+/);
+	assert.equal(visibleWidth(active[0]), 38);
+	clickEditor(editor, active, 38, 6, 1);
+	assertCursor(editor.render(38), 1, 6, "e");
+	enabled = false;
+	assert.equal(editor.render(38).length, 4);
+	enabled = true;
+	editor.setThinkingSince(500);
+	assert.match(stripTerminalSequences(editor.render(38)[0]), /✳ 0\.5s ─/);
+	for (let width = 14; width <= 40; width++) assert.equal(visibleWidth(editor.render(width)[0]), width);
+
+	await withEditorKeybindings({}, async keybindings => {
+		const menu = makeEditor(theme, { rows: 12, keybindings, compact: () => true });
+		const commands = Array.from({ length: 8 }, (_, i) => ({ name: `item${i}` }));
+		menu.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, process.cwd()));
+		await openAutocomplete(menu, "/");
+		const before = menu.render(80);
+		menu.setActivity("Working", 0);
+		const after = menu.render(80);
+		assert.deepEqual(after.slice(0, -3), before.slice(0, -3));
+		assertSelectedCommand(after.slice(0, -3), "/item0");
+		assertCursor(after, 7, 5, " ");
+	});
 });
 
 test("fullscreen activity preserves shell borders and mouse-to-cursor mapping", () => {

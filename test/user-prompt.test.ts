@@ -50,6 +50,26 @@ test("narrow wraps alone do not collapse a short prompt and literal whitespace a
 	}
 });
 
+test("compact uses spare cells for time and folds by actual rows in narrow terminals", () => {
+	const user = new UserMessageComponent("界".repeat(14));
+	decorateUserPrompt(user, testTheme, () => true, { timestamp, compact: () => true });
+	const short = user.render(38).map(stripTerminalSequences);
+	assert.equal(short.length, 1);
+	assert.ok(short[0].includes("界".repeat(14)));
+	assert.doesNotMatch(short[0], /AM/);
+	assert.match(stripTerminalSequences(user.render(60)[0]), /6:30 AM/);
+	const preview = user.render(18);
+	assert.equal(preview.length, 2);
+	assert.match(stripTerminalSequences(preview[1]), /…/);
+	assert.ok(setPromptExpanded(user, true));
+	const all = user.render(18);
+	assert.equal(all.length, 3);
+	assert.equal(stripTerminalSequences(all.join("")).match(/界/g)?.length, 14);
+	assert.ok(all.every(line => visibleWidth(line) <= 18));
+	assert.ok(setPromptExpanded(user, false));
+	assert.equal(user.render(18).length, 2);
+});
+
 test("only whole recognized slash tokens use the skill color, with plain files and literal markers", () => {
 	const text = "@README.md /one /unknown /one/path [Image #1]";
 	const user = new UserMessageComponent(text);
