@@ -116,12 +116,12 @@ const errorTurnMarkdown = [
   "",
   "> Quote text",
   "",
-  "- Bullet item",
+  "- Bullet item [read **guide** `arg`](https://example.org) after link",
   "",
   "---",
   "",
   "```ts",
-  "const x = 1;",
+  "const x: number = 1; // limit",
   "```",
 ].join("\n");
 const transcriptCalls = [

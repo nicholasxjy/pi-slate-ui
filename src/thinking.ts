@@ -318,7 +318,10 @@ function createAssistantMarkdownTheme(base: MarkdownTheme, theme: Theme, minimal
 			return theme.style(clean, { fg: minimalThinking ? "thinkingText" : "mdHeading", bold: true });
 		},
 		link(text) {
-			return theme.style(text, { fg: "mdLink", underline: true });
+			// Pi has already colored the label's text runs. Keep nested code and emphasis intact.
+			const body = theme.getFgAnsi(minimalThinking ? "thinkingText" : "text");
+			const label = text.replaceAll(body, theme.getFgAnsi("mdLink"));
+			return theme.style(label, { fg: "mdLink", underline: true });
 		},
 		linkUrl(text) {
 			return theme.fg("mdLinkUrl", text);

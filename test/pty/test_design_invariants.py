@@ -87,8 +87,15 @@ def verify_static_theme_science():
             return abs(apca_lc(quantize_256(hex_to_rgb(colors[tok])), quantize_256(canvas)))
 
         # Tier 1 >= 75
-        for tok in ("text", "userMessageText", "toolTitle"):
+        for tok in ("text", "userMessageText", "toolTitle", "mdHeading"):
             assert lc(tok) >= 75.0, f"{name}.{tok} Tier 1 APCA={lc(tok):.1f} < 75"
+
+        # Markdown and code should still have structure without hue.
+        assert lc("mdHeading") > lc("mdCode") + 5, f"{name}: heading and inline code too close"
+        code_tokens = ("syntaxKeyword", "syntaxFunction", "syntaxType", "syntaxString", "syntaxNumber")
+        for tok in ("mdCode", "mdLink", "mdCodeBlock", *code_tokens):
+            assert lc(tok) >= 60, f"{name}.{tok} APCA={lc(tok):.1f} < 60"
+        assert 49 <= lc("syntaxComment") < lc("syntaxKeyword") - 5, f"{name}: code comment contrast"
 
         # Tier 2 in [49, 72] (allow slight light-mode perceptual headroom up to 72 while strictly below Tier 1)
         for tok in ("toolOutput", "thinkingText", "accent", "customMessageLabel", "success", "error", "warning"):
@@ -102,6 +109,13 @@ def verify_static_theme_science():
             assert 30.0 <= val <= 51.0, f"{name}.{tok} Tier 3 APCA={val:.1f} out of [30, 51]"
             assert val < lc("toolOutput") - 12.0, f"{name}.{tok} must separate cleanly from Tier 2"
         assert lc("muted") > lc("dim") + 5.0, f"{name}: muted must contrast more than dim"
+        for stronger, weaker in (("toolOutput", "thinkingText"), ("thinkingText", "muted"), ("error", "success")):
+            assert lc(stronger) > lc(weaker) + 5, f"{name}: {stronger} and {weaker} too close"
+
+        # Expanded diff rows use toolOutput over the actual addition/deletion bands.
+        for bg in ("toolPendingBg", "toolSuccessBg", "toolErrorBg"):
+            val = abs(apca_lc(hex_to_rgb(colors["toolOutput"]), hex_to_rgb(colors[bg])))
+            assert val >= 49, f"{name}.toolOutput on {bg} APCA={val:.1f} < 49"
 
         # Chrome borders < 31
         for tok in ("border", "borderMuted"):
@@ -133,15 +147,32 @@ def verify_compact_256(pi_bin: str, light: bool):
         cp.send(b"PTY exercise edit and error\r")
         cp.wait("compact edit", lambda t: "Heading One" in t.text() and "+2 -1" in t.text())
 
+        def indexed(value):
+            assert value and value.startswith("idx:"), value
+            index = int(value[4:])
+            assert 16 <= index < 256, value
+            return XTERM_256[index - 16]
+
         def contrast(span):
-            fg = cp.term.find_span(span)[2][0][1]
-            assert fg and fg.startswith("idx:"), (span, fg)
-            index = int(fg[4:])
-            assert 16 <= index < 256, (span, fg)
-            return abs(apca_lc(XTERM_256[index - 16], canvas))
+            _, fg, bg, _ = cp.term.find_span(span)[2][0]
+            return abs(apca_lc(indexed(fg), indexed(bg) if bg else canvas))
 
         body, diff, summary = map(contrast, ("PTY fixture finished", "+2 -1", "5 tool calls"))
         assert diff > summary + 5, (light, diff, summary)
+        roles = {s: indexed(cp.term.find_span(s)[2][0][1]) for s in ("Heading One", "arg", "guide", "number")}
+        assert len(set(roles.values())) == len(roles), (light, roles)
+        assert contrast("// limit") >= 49, (light, contrast("// limit"))
+
+        cp.send(b"\x0f")
+        cp.wait("expanded diff", lambda t: "beta-edited" in t.text() and "delta" in t.text())
+        removed = cp.term.find_span("beta")[2][0][2]
+        added = cp.term.find_span("delta")[2][0][2]
+        assert indexed(removed) != indexed(added), (light, removed, added)
+        for span in ("beta", "delta"):
+            assert contrast(span) >= 49, (light, span, contrast(span))
+        cp.send(b"\x0f")
+        cp.wait("folded diff", lambda t: "+2 -1" in t.text() and "beta-edited" not in t.text())
+
         (cp.ws / "pty-shell-wave.sh").write_text(
             'if [ "$1" = shell ]; then exit 2; fi\n'
             'for i in $(seq 1 100); do [ -e release ] && exit 0; sleep 0.05; done\n',
@@ -156,11 +187,22 @@ def verify_compact_256(pi_bin: str, light: bool):
         finally:
             (cp.ws / "release").touch()
         cp.wait("parallel work settled", lambda t: "Ran 2 commands · ✗ 1 failed" in t.text())
+        cp.send(b"PTY title thinking\r")
+        cp.wait("live thought", lambda t: "Thinking…" in t.text())
+        thought = contrast("Thinking…")
+        assert live > thought > diff, (light, live, thought, diff)
+        (cp.ws / "title-thinking.done").touch()
 
 
 def verify_live_pty_invariants(pi_bin: str):
     dark = json.loads(DARK_THEME_PATH.read_text(encoding="utf-8"))["colors"]
     light = json.loads(LIGHT_THEME_PATH.read_text(encoding="utf-8"))["colors"]
+
+    def check_link(term, palette):
+        assert_cells(term.find_span("read guide")[2], fg=palette["mdLink"], underline=True, label="link label")
+        assert_cells(term.find_span("guide")[2], bold=True, label="emphasis inside link")
+        assert_cells(term.find_span("arg")[2], fg=palette["mdCode"], underline=True, label="code inside link")
+        assert_cells(term.find_span("after link")[2], fg=palette["text"], underline=False, label="text after link")
 
     # 1. Fullscreen breakpoints + native background inheritance + chrome height budget + statusline degradation
     with PiPtySession(pi_bin, cols=100, rows=40) as p:
@@ -177,6 +219,7 @@ def verify_live_pty_invariants(pi_bin: str):
         # Also run a turn with Edit + Bash error (Tier 1 error must stay expanded on bold ┃ rail)
         p.send(b"PTY exercise edit and error\r")
         p.wait("error turn", lambda t: "Heading One" in t.text() and "Command exited with code 2" in t.text() and "Worked for" in t.text())
+        check_link(p.term, dark)
 
         # Verify unified left alignment & attention tiers at 100x40
         lines = p.term.lines()
@@ -228,6 +271,7 @@ def verify_live_pty_invariants(pi_bin: str):
         time.sleep(0.15)
         p.send(b"/ui-theme light\r")
         p.wait("light theme applied", lambda t: t.find_span("Heading One")[2][0][1] == light["mdHeading"])
+        check_link(p.term, light)
         _, _, light_edit = p.term.find_span("│ ✓ Edit sample.txt")
         assert_cells(light_edit[4:], fg=light["muted"], label="light folded edit")
 

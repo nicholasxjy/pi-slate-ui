@@ -52,11 +52,13 @@
 `themes/slate-dark.json` 与 `themes/slate-light.json` 在 OKLCH 感知均匀色彩空间中独立校准（浅色主题并非深色数值的简单反转）：
 
 1. **APCA 感知对比度分级**。按深色 `#121418`、浅色 `#FAFAF8` 参考画布计算绝对值。实际背景由终端决定。
-   - 正文、提问与展开工具标题（Tier 1 `text` / `userMessageText` / `toolTitle`）：`Lc ≥ 75`
+   - 正文、提问、Markdown 标题与展开工具标题（Tier 1 `text` / `userMessageText` / `mdHeading` / `toolTitle`）保持 `Lc ≥ 75`。
+   - 青色标题与暖色行内代码的对比度相差超过 5 Lc。行内代码、蓝色链接、无语言标记的代码块和主要语法色保持 `Lc ≥ 60`。注释至少达到 49 Lc，且比关键字低 5 Lc 以上。
    - 工具内容、思考与状态（Tier 2 `toolOutput` / `thinkingText` / `accent` / `error` / `warning`）：`Lc ∈ [49, 72]`
    - 辅助内容与折叠摘要（Tier 3 `muted` / `dim`）：`Lc ∈ [30, 51]`，两级差值大于 5
    - 结构分割线与边框（Chrome `borderMuted`）：`Lc < 31`，保证分隔清晰但不喧宾夺主
-2. **256 色终端安全回退**：按 Pi 实际输出的 ANSI 色号验证对比度顺序 `text > toolOutput > muted > dim`。深色主题的后两级使用 246、244，浅色使用 248、250。
+   - 工具输出、思考和摘要按对比度逐级递减，相邻层级相差超过 5 Lc。报错比普通成功提示高出 5 Lc 以上。工具输出在运行面板和 Diff 增删底色上均需达到 49 Lc。
+2. **256 色终端安全回退**。按 Pi 实际输出的 ANSI 色号验证对比度顺序 `text > toolOutput > thinkingText > muted > dim`。深色主题后四级依次使用 250、248、246、244，浅色使用 243、245、247、249。标题、行内代码、链接和语法类型使用不同色号，展开 Diff 的增删底色也要能区分。
 3. **色觉障碍（CVD）可区分度**：展开 Diff 的增删色（`toolDiffAdded` / `toolDiffRemoved`）在绿色盲与红色盲两种模拟下的 RGB 距离均需达到 100。折叠时保留正负号，运行、警告与报错同时用符号和文字传达状态。
 
 ---
