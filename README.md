@@ -80,7 +80,7 @@ You can also customize individual settings. Each field is optional and the examp
 
 ### Compact mode
 
-In fullscreen, compact mode keeps the prompt, tool summary and reply together. A blank line separates turns. The activity timer shares the editor’s top rule, so the editor stays in place when a turn starts or finishes. Regular mode keeps individual short rows to preserve terminal scrollback.
+In fullscreen, compact mode places the tool summary directly below the prompt. A blank line separates the reply from the prompt or summary unless the terminal is shorter than 18 rows. Turns always have a blank line between them. The activity timer shares the editor’s top rule, so the editor stays in place when a turn starts or finishes. Regular mode keeps individual short rows to preserve terminal scrollback.
 
 Consecutive tool and plugin calls share a row. Running titles stand out above previews and completed summaries. If a command or Code Mode script fails while other calls are still running, the group shows both counts, for example `│ ▸ 1 running · ✗ 1 failed`. The failure count stays bold. Change totals keep their signs and use neutral ink until you expand the group.
 

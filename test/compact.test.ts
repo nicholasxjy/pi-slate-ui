@@ -435,7 +435,7 @@ test("compact ThinkingTranscript groups consecutive same-phase tools, preserves 
 	}
 });
 
-test("compact keeps replies close to the prompt and restores thinking and elapsed time on demand", () => {
+test("compact separates replies from prompts and restores thinking and elapsed time on demand", () => {
 	const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 	const prevTheme = (globalThis as Record<symbol, unknown>)[THEME_KEY];
 	const theme = slateTheme({ appearance: "dark", getColorMode: () => "truecolor" });
@@ -481,14 +481,18 @@ test("compact keeps replies close to the prompt and restores thinking and elapse
 		assert.match(compactUserRows[1], /…/);
 
 		const rows = () => plain(chat.render(80)).slice(user.render(80).length).map(row => row.trim());
-		assert.deepEqual(rows().slice(0, -1), ["Answer line", ""]);
+		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
 		assert.match(rows().at(-1)!, /Next prompt/);
+		Object.assign(tui.terminal, { rows: 17 });
+		assert.deepEqual(rows().slice(0, -1), ["Answer line", ""]);
+		Object.assign(tui.terminal, { rows: 18 });
+		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
 		const keys = { getUserBindings: () => ({}) } as never;
 		assert.equal(transcript.handleKey("\x05", keys), true);
 		assert.ok(rows().some(line => line.includes("◇ Thought")));
 		assert.ok(rows().some(line => line.endsWith("c")));
 		assert.equal(transcript.handleKey("\x05", keys), true);
-		assert.deepEqual(rows().slice(0, -1), ["Answer line", ""]);
+		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
 		cfg = { enabled: false, streamingPreview: true };
 		transcript.invalidateAll();
 		assert.equal(plain(user.render(80)).length, 3);
@@ -718,7 +722,7 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 		assert.equal(r2.render(100), EMPTY_LINES);
 		assert.equal(m1.render(100), EMPTY_LINES);
 		assert.equal(thStandalone.render(100), EMPTY_LINES);
-		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "Done."]);
+		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "", "Done."]);
 
 		// Clicking collapsed Thought leader expands group showing header + leading Thought + reads + bridge Thought
 		const leaderRendered = plain(thLead.render(100));
@@ -767,12 +771,15 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		for (const c of [first, shell, plugin, answer]) chat.addChild(c);
 		transcript.prepare(undefined);
 		const rows = () => plain(chat.render(80)).map(line => line.trim());
-		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "", "Result ready"]);
 		plugin.updateResult({ content: [text("plugin done")], details: {}, isError: false });
 		assert.equal(rows()[1], "│ ▸ 3 tool calls · 1 running");
 		shell.updateResult({ content: [text("bad option\nCommand exited with code 1")], details: {}, isError: true });
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
 		assert.doesNotMatch(rows().join("\n"), /bad option|plugin done/);
+		Object.assign(tui.terminal, { rows: 14 });
+		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
+		Object.assign(tui.terminal, { rows: 40 });
 
 		const rendered = chat.render(80);
 		chat.handleMouse(makeMouseClick(6, 1, 80, rendered.length));
@@ -780,7 +787,7 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		assert.match(expanded, /│ ▾ 3 tool calls · ✗ 1 failed[\s\S]*Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
 
 		chat.handleMouse(makeMouseClick(6, 1, 80, chat.render(80).length));
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
 		transcript.dispose();
 	});
 });
@@ -1087,7 +1094,7 @@ test("compact explore grouping distinguishes directories and search scopes from 
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
+		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
 		assert.ok(!lines.some((l) => l.includes("2 files")), lines.join("\n"));
 		transcript.dispose();
 	});
@@ -2539,7 +2546,7 @@ test("compact live output shares short titles, stays clickable and never resizes
 		tool.updateResult({ content: [text("done")], isError: false }, false);
 		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Done")], "stop"), false, mdTheme));
 		transcript.prepare(undefined);
-		assert.deepEqual(plain(chat.render(38)).slice(1), ["  │ ✓ Ran Test", "  Done"]);
+		assert.deepEqual(plain(chat.render(38)).slice(1), ["  │ ✓ Ran Test", "", "  Done"]);
 		transcript.dispose();
 	});
 });

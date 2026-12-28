@@ -264,8 +264,8 @@ export function computeCompactGroups(
 	}
 	flushRun();
 
-	// A prompt band or folded row already separates the following reply. Plan
-	// this per component so mouse hit testing and sticky prompts see the same rows.
+	// Mark where a leading spacer can be omitted. The reply renderer checks
+	// viewport height on each draw so resizing doesn't require regrouping.
 	let previous: "prompt" | "summary" | "tool" | "thought" | undefined;
 	for (const child of children) {
 		if (options.isEmptyAssistant(child)) continue;

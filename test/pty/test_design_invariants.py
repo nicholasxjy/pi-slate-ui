@@ -255,9 +255,16 @@ def verify_live_pty_invariants(pi_bin: str):
         assert_cells(cmd_cells[0:1], fg=dark["borderMuted"], label="compact group rail │")
         assert_cells(cmd_cells[2:3], fg=dark["dim"], label="compact group check ✓")
         assert_cells(cmd_cells[4:], fg=dark["dim"], label="compact group label")
-        r_finished = cp.term.find_row("PTY fixture finished")
-        assert r_cmds == cp.term.find_row("PTY exercise") + 1 and r_finished == r_cmds + 1, cp.term.text()
+        assert r_cmds == cp.term.find_row("PTY exercise") + 1, cp.term.text()
         assert_cells(cp.term.find_span("PTY fixture finished")[2], fg=dark["text"], label="compact answer")
+        for cols, rows, gap in [(38, 14, 0), (38, 24, 1), (100, 40, 1)]:
+            cp.resize(cols, rows)
+            cp.wait(f"compact reply {cols}x{rows}", lambda t: "PTY fixture finished" in t.text() and "│ ✓ 5 tool calls" in t.text())
+            r_cmds = cp.term.find_row("│ ✓ 5 tool calls")
+            r_finished = cp.term.find_row("PTY fixture finished")
+            assert r_finished == r_cmds + 1 + gap, cp.term.text()
+            if gap:
+                assert not cp.term.lines()[r_finished - 1].strip(), cp.term.text()
 
         # Error turn folds edit + failed bash into one compact group row with error count on soft │ rail
         cp.send(b"PTY exercise edit and error\r")

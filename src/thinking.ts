@@ -867,7 +867,9 @@ export class ThinkingTranscript {
 					if (above || below || leading) content.children[i] = {
 						render: width => {
 							if (below?.suppressed || above?.showSelection(width) || below?.showSelection(width)) return EMPTY_LINES;
-							if (leading && (!above || above.suppressed) && !below?.isExpanded &&
+							// Keep Pi's spacer before reply text unless the viewport is short.
+							const canTighten = below ? !below.isExpanded : this.tui.terminal.rows < 18;
+							if (leading && (!above || above.suppressed) && canTighten &&
 								this.isCompactGroupingActive() && this.groupTracker.omitLeadingSpace(component)) return EMPTY_LINES;
 							return child.render(width);
 						},
