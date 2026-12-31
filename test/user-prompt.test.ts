@@ -8,8 +8,18 @@ import { testTheme } from "./fixtures.ts";
 initTheme();
 const timestamp = new Date(2020, 0, 1, 6, 30).getTime();
 
-test("Slate wraps a fullscreen editorial prompt with ▎ bar, clock, and 3-row disclosure", () => {
-	const user = new UserMessageComponent("1".repeat(200), getMarkdownTheme());
+test("six prompt lines stay fully visible in both modes", () => {
+	const lines = ["one", "two", "three", "four", "five", "six"];
+	for (const compact of [false, true]) {
+		const user = new UserMessageComponent(lines.join("\n"));
+		decorateUserPrompt(user, testTheme, () => true, { compact: () => compact });
+		assert.deepEqual(user.render(80).map(line => stripTerminalSequences(line).trim()), lines.map(line => `▎ ${line}`));
+		assert.equal(setPromptExpanded(user, true), false);
+	}
+});
+
+test("Slate wraps a fullscreen editorial prompt with ▎ bar, clock, and 6-row disclosure", () => {
+	const user = new UserMessageComponent("1".repeat(63 * 6 + 11), getMarkdownTheme());
 	const original = user.render;
 	const restore = decorateUserPrompt(user, testTheme, () => true, { timestamp });
 	const lines = user.render(80);
@@ -17,28 +27,30 @@ test("Slate wraps a fullscreen editorial prompt with ▎ bar, clock, and 3-row d
 	// width 80: margin 2 + bandWidth 76 (bar 2 + room/avail) -> room = 73 - 10 = 63
 	assert.deepEqual(lines.map(line => stripTerminalSequences(line).trimEnd()), [
 		`  ▎ ${"1".repeat(63)}   6:30 AM`,
-		`  ▎ ${"1".repeat(63)}`,
+		...Array(4).fill(`  ▎ ${"1".repeat(63)}`),
 		`  ▎ ${"1".repeat(61)} …`,
 	]);
 	assert.ok(lines[0].startsWith("\x1b]133;A"));
 	assert.ok(lines.at(-1)?.startsWith("\x1b]133;B"));
 	assert.equal(setPromptExpanded(user, true), true);
-	assert.equal(user.render(80).length, 4);
-	assert.equal(stripTerminalSequences(user.render(80)[3]).trim(), `▎ ${"1".repeat(11)}`);
+	assert.equal(user.render(80).length, 7);
+	assert.equal(stripTerminalSequences(user.render(80)[6]).trim(), `▎ ${"1".repeat(11)}`);
+	assert.equal(setPromptExpanded(user, false), true);
+	assert.deepEqual(user.render(80), lines);
 	restore();
 	assert.equal(user.render, original);
-	assert.equal(setPromptExpanded(user, false), false);
+	assert.equal(setPromptExpanded(user, true), false);
 });
 
 test("narrow wraps alone do not collapse a short prompt and literal whitespace and Markdown survive", () => {
 	const text = "  **字** @folder/a.md  `code`\n" + "xyz".repeat(25);
 	const user = new UserMessageComponent(text, getMarkdownTheme(), 1, [source => source.replace("xyz", "XYZ")]);
 	decorateUserPrompt(user, testTheme, () => true, { timestamp });
-	const lines = user.render(42);
+	const lines = user.render(31);
 	const visible = lines.map(stripTerminalSequences);
 	assert.ok(visible[0].startsWith("  ▎   **字**"));
 	assert.ok(visible.some(line => line.startsWith("  ▎ XYZ")));
-	assert.ok(visible.length > 3 && visible.every(line => !line.includes("…")));
+	assert.ok(visible.length > 6 && visible.every(line => !line.includes("…")));
 	const wide = new UserMessageComponent("你好");
 	decorateUserPrompt(wide, testTheme, () => true, { timestamp });
 	for (const width of [2, 3, 12, 22]) {
@@ -58,16 +70,16 @@ test("compact uses spare cells for time and folds by actual rows in narrow termi
 	assert.ok(short[0].includes("界".repeat(14)));
 	assert.doesNotMatch(short[0], /AM/);
 	assert.match(stripTerminalSequences(user.render(60)[0]), /6:30 AM/);
-	const preview = user.render(18);
-	assert.equal(preview.length, 2);
-	assert.match(stripTerminalSequences(preview[1]), /…/);
+	const preview = user.render(12);
+	assert.equal(preview.length, 6);
+	assert.match(stripTerminalSequences(preview[5]), /…/);
 	assert.ok(setPromptExpanded(user, true));
-	const all = user.render(18);
-	assert.equal(all.length, 3);
+	const all = user.render(12);
+	assert.equal(all.length, 7);
 	assert.equal(stripTerminalSequences(all.join("")).match(/界/g)?.length, 14);
-	assert.ok(all.every(line => visibleWidth(line) <= 18));
+	assert.ok(all.every(line => visibleWidth(line) <= 12));
 	assert.ok(setPromptExpanded(user, false));
-	assert.equal(user.render(18).length, 2);
+	assert.deepEqual(user.render(12), preview);
 });
 
 test("only whole recognized slash tokens use the skill color, with plain files and literal markers", () => {

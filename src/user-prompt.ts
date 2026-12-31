@@ -106,7 +106,7 @@ function renderPrompt(source: PromptSource, options: PromptOptions, theme: Theme
 		return band(bar + fitted + "\x1b[39m" + tail);
 	}
 	const all = wrapped.map(row);
-	const maxPreviewLines = compact ? 2 : 3;
+	const maxPreviewLines = 6;
 	if (wrapped.length <= maxPreviewLines) return { all, preview: all };
 	if (!tight) {
 		const estimatedRows = plain.replace(/\n$/, "").split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(visibleWidth(line) / 60)), 0);

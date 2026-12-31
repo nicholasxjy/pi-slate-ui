@@ -447,8 +447,9 @@ test("compact separates replies from prompts and restores thinking and elapsed t
 		const transcript = makeTranscript(tui, () => cfg);
 		(transcript as unknown as { chat: Container }).chat = chat;
 
-		// 1. User prompt collapses >2 lines to 2 lines in compact mode (vs 3 in default)
-		const user = new UserMessageComponent("line one\nline two\nline three\nline four", mdTheme, 1);
+		// 1. Both modes preview six lines of a longer prompt.
+		const prompt = ["line one", "line two", "line three", "line four", "line five", "line six", "line seven"];
+		const user = new UserMessageComponent(prompt.join("\n"), mdTheme, 1);
 		chat.addChild(user);
 		// 2. Assistant message with collapsed thinking followed by text
 		const msg: AssistantMessage = {
@@ -477,8 +478,12 @@ test("compact separates replies from prompts and restores thinking and elapsed t
 		assistant.updateContent(msg, false);
 
 		const compactUserRows = plain(user.render(80));
-		assert.equal(compactUserRows.length, 2);
-		assert.match(compactUserRows[1], /…/);
+		assert.equal(compactUserRows.length, 6);
+		assert.match(compactUserRows[5], /line six …$/);
+		user.handleMouse(makeMouseClick(6, 5, 80, 6));
+		assert.deepEqual(plain(user.render(80)).map(row => row.trim()), prompt.map(line => `▎ ${line}`));
+		user.handleMouse(makeMouseClick(6, 5, 80, 7));
+		assert.deepEqual(plain(user.render(80)), compactUserRows);
 
 		const rows = () => plain(chat.render(80)).slice(user.render(80).length).map(row => row.trim());
 		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
@@ -495,7 +500,7 @@ test("compact separates replies from prompts and restores thinking and elapsed t
 		assert.deepEqual(rows().slice(0, -1), ["", "Answer line", ""]);
 		cfg = { enabled: false, streamingPreview: true };
 		transcript.invalidateAll();
-		assert.equal(plain(user.render(80)).length, 3);
+		assert.deepEqual(plain(user.render(80)), compactUserRows);
 		assert.deepEqual(rows().slice(0, -1), ["", "◇ Thought", "", "Answer line", "", "· Worked for 42ms", ""]);
 
 		transcript.dispose();

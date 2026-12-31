@@ -88,7 +88,7 @@ Consecutive tool and plugin calls share a row. A mixed group can look like `│ 
 - Running and failed counts take priority when space is tight, as in `│ ▸ 1 running · ✗ 1 failed`. The failure count stays bold. Change totals keep their signs and use neutral ink until you expand the group.
 - Groups count reads of `<name>/SKILL.md` separately from ordinary files, as in `Read 2 skills` or `Read 3 files · 1 skill`. Repeated reads of the same path count as one skill.
 - Click a group to see the steps, then click a step for details. Click the `▾` header to close the group. `Ctrl+O` expands or collapses tool output, plugin records and the elapsed time for completed turns.
-- Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Fullscreen prompts preview up to two wrapped lines. The timestamp appears only when it fits on the first line.
+- Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. In fullscreen, past user prompts longer than six wrapped lines fold to a six-line preview whether compact mode is on or off. Outside the compact fullscreen layout, short prompts stay visible in full even on narrow screens. The timestamp appears only when it fits on the first line.
 - Multiline plugin text folds to a clickable preview. Standalone single failures, non-command failures, interruptions, truncation notices (including saved output paths), interactive controls, and images stay visible.
 
 To enable compact mode, add a top-level `compact` setting to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`.
