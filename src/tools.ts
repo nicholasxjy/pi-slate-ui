@@ -1980,6 +1980,17 @@ function headline(name: string, args: Fields, cwd: string, runVerb = "Ran"): { t
 	return subject ? { text: `${label} · ${subject}`, verb: label } : { text: `Call ${label}`, verb: "Call" };
 }
 
+/** Group labels come from known tool identities only, never arguments or plugin-provided text. */
+export function compactToolCategory(name: string): string {
+	if (name === "bash") return "Bash";
+	if (name === "powershell") return "PowerShell";
+	if (name === "bg_run") return "Background";
+	if (name === "codemode") return "Code Mode";
+	if (name === "subagent") return "Call Subagent";
+	if (name.startsWith("mcp__")) return "MCP";
+	return fileActions.get(name) ?? queryActions.get(name) ?? agentActions.get(name) ?? "Other";
+}
+
 /** Keep unannotated commands, queries and prompts in the expanded view. */
 export function compactToolLabel(name: string, input: unknown, running: boolean): string {
 	const args = fields(input);

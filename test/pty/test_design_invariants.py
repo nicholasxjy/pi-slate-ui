@@ -15,6 +15,7 @@ SCHEMA_PATH = PROJECT / "node_modules" / "@earendil-works" / "pi-coding-agent" /
 DARK_THEME_PATH = PROJECT / "themes" / "slate-dark.json"
 LIGHT_THEME_PATH = PROJECT / "themes" / "slate-light.json"
 
+COMPACT_SUCCESS = "│ ✓ Read · 3× Bash · Code Mode"
 CUBE = [0, 95, 135, 175, 215, 255]
 XTERM_256 = [(r, g, b) for r in CUBE for g in CUBE for b in CUBE] + [(8 + i * 10,) * 3 for i in range(24)]
 
@@ -157,7 +158,7 @@ def verify_compact_256(pi_bin: str, light: bool):
             _, fg, bg, _ = cp.term.find_span(span)[2][0]
             return abs(apca_lc(indexed(fg), indexed(bg) if bg else canvas))
 
-        body, diff, summary = map(contrast, ("PTY fixture finished", "+2 -1", "5 tool calls"))
+        body, diff, summary = map(contrast, ("PTY fixture finished", "+2 -1", "3× Bash"))
         assert diff > summary + 5, (light, diff, summary)
         roles = {s: indexed(cp.term.find_span(s)[2][0][1]) for s in ("Heading One", "arg", "guide", "number")}
         assert len(set(roles.values())) == len(roles), (light, roles)
@@ -186,7 +187,7 @@ def verify_compact_256(pi_bin: str, light: bool):
             assert cp.term.find_row("❯") == cp.term.rows - 4, cp.term.text()
         finally:
             (cp.ws / "release").touch()
-        cp.wait("parallel work settled", lambda t: "Ran 2 commands · ✗ 1 failed" in t.text())
+        cp.wait("parallel work settled", lambda t: "Bash · Code Mode · ✗ 1 failed" in t.text())
         cp.send(b"PTY title thinking\r")
         cp.wait("live thought", lambda t: "Thinking…" in t.text())
         thought = contrast("Thinking…")
@@ -292,8 +293,8 @@ def verify_live_pty_invariants(pi_bin: str):
         assert not empty_cells, f"Compact mode painted bg cells: {empty_cells[:5]}"
 
         cp.send(b"PTY exercise \xe7\x95\x8c\xe4\xb8\xad\xe8\xaa\x9e\r")
-        cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and "│ ✓ 5 tool calls" in t.text())
-        r_cmds, c_cmds, cmd_cells = cp.term.find_span("│ ✓ 5 tool calls")
+        cp.wait("compact settled turn", lambda t: "PTY fixture finished" in t.text() and COMPACT_SUCCESS in t.text())
+        r_cmds, c_cmds, cmd_cells = cp.term.find_span(COMPACT_SUCCESS)
         assert c_cmds == 2, f"Compact group rail expected at col 2, got {c_cmds}"
         assert "Read sample.txt" not in cp.term.text() and "Worked for" not in cp.term.text(), cp.term.text()
         assert_cells(cmd_cells[0:1], fg=dark["borderMuted"], label="compact group rail │")
@@ -303,8 +304,8 @@ def verify_live_pty_invariants(pi_bin: str):
         assert_cells(cp.term.find_span("PTY fixture finished")[2], fg=dark["text"], label="compact answer")
         for cols, rows, gap in [(38, 14, 0), (38, 24, 1), (100, 40, 1)]:
             cp.resize(cols, rows)
-            cp.wait(f"compact reply {cols}x{rows}", lambda t: "PTY fixture finished" in t.text() and "│ ✓ 5 tool calls" in t.text())
-            r_cmds = cp.term.find_row("│ ✓ 5 tool calls")
+            cp.wait(f"compact reply {cols}x{rows}", lambda t: "PTY fixture finished" in t.text() and COMPACT_SUCCESS in t.text())
+            r_cmds = cp.term.find_row(COMPACT_SUCCESS)
             r_finished = cp.term.find_row("PTY fixture finished")
             assert r_finished == r_cmds + 1 + gap, cp.term.text()
             if gap:
@@ -313,15 +314,17 @@ def verify_live_pty_invariants(pi_bin: str):
         # Error turn folds edit + failed bash into one compact group row with error count on soft │ rail
         cp.send(b"PTY exercise edit and error\r")
         failure = "✗ 1 failed"
-        summary = f"│ 2 tool calls · 1 file changed +2 -1 · {failure}"
+        categories = "Edit · Bash"
+        summary = f"│ {categories} · 1 file changed +2 -1 · {failure}"
         cp.wait("compact error turn", lambda t: "Heading One" in t.text() and summary in t.text() and "Worked for" not in t.text())
         r_next = cp.term.find_row("PTY exercise edit and error")
         assert r_next == cp.term.find_row("PTY fixture finished") + 2 and not cp.term.lines()[r_next - 1].strip(), cp.term.text()
         r_err, c_err, err_cells = cp.term.find_span(summary)
         assert c_err == 2, f"Compact failed group rail expected at col 2, got {c_err}"
         assert_cells(err_cells[0:1], fg=dark["borderMuted"], label="compact failed group rail │")
-        assert_cells(err_cells[2:14], fg=dark["dim"], label="compact failed group label")
-        assert_cells(cp.term.find_span("+2 -1")[2], fg=dark["muted"], label="quiet change totals")
+        assert_cells(cp.term.find_span(categories, r_err)[2], fg=dark["dim"], label="compact failed group label")
+        for total in ("+2", "-1"):
+            assert_cells(cp.term.find_span(total, r_err)[2], fg=dark["muted"], label="quiet change totals")
         assert_cells(err_cells[-display_width(failure):], fg=dark["error"], bold=True, label="compact failure glyph and count")
         assert "oops" not in cp.term.text() and "Command exited with code 2" not in cp.term.text(), cp.term.text()
 
@@ -337,7 +340,7 @@ def verify_live_pty_invariants(pi_bin: str):
             for idx, l in enumerate(cur_lines):
                 assert display_width(l) <= cols, f"compact {cols}x{rows} row {idx} overflow: {l!r}"
             if (cols, rows) == (38, 30):
-                assert failure in cp.term.text(), f"38x30 dropped failure count:\n{cp.term.text()}"
+                assert f"+2 -1 · {failure}" in cp.term.text(), f"38x30 dropped changes or failure count:\n{cp.term.text()}"
 
         # Live /ui-compact off -> expands grouping & spacing immediately without /reload, then /ui-compact on re-folds
         def span_if_visible(term, top_needle, bot_needle):
@@ -356,7 +359,7 @@ def verify_live_pty_invariants(pi_bin: str):
         cp.send(b"/ui-compact on\r")
         cp.wait(
             "compact on live",
-            lambda t: "│ ✓ 5 tool calls" in t.text() and summary in t.text() and "Command exited with code 2" not in t.text(),
+            lambda t: COMPACT_SUCCESS in t.text() and summary in t.text() and "Command exited with code 2" not in t.text(),
         )
 
     with PiPtySession(pi_bin, cols=80, rows=24, mode="regular", settings={"compact": True}) as reg_cp:

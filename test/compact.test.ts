@@ -587,8 +587,9 @@ test("compact combines mixed tools, skills, agents and plugins into one row with
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.deepEqual(lines, ["", "  │ ✓ 13 tool calls · 2 files changed +5 -1 · 1 skill"]);
-		assert.equal(plain(chat.render(38))[1], "  │ ✓ 13 tool calls +5 -1 · 1 skill");
+		assert.deepEqual(lines, ["", "  │ ✓ List · Search · 4× Read · Edit · Write · Bash · Code Mode · Skill · Agent · MCP +5 -1"]);
+		assert.match(plain(chat.render(160))[1], / · 2 files changed \+5 -1$/);
+		assert.equal(plain(chat.render(38))[1], "  │ ✓ List · Search · 8 more +5 -1");
 		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
 		const open = plain(chat.render(100));
 		assert.match(open.join("\n"), /▾ 13 tool calls/);
@@ -601,6 +602,77 @@ test("compact combines mixed tools, skills, agents and plugins into one row with
 		assert.match(plain(chat.render(100)).join("\n"), /second issue/);
 		chat.handleMouse(makeMouseClick(6, 1, 100, chat.render(100).length));
 		assert.deepEqual(plain(chat.render(100)), lines);
+		transcript.dispose();
+	});
+});
+
+test("compact keeps mixed categories in first-use order as parallel calls settle", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const shell = makeCompactTool("bash", { command: "build" }, cfg, tui, { isPartial: true });
+		const script = makeCompactTool("codemode", { code: "return 1" }, cfg, tui, { isPartial: true });
+		const agent = () => makeCompactTool("subagent", { agent: "scout" }, cfg, tui);
+		const skill = (name: string) => makeCompactTool("read", { path: `skills/${name}/SKILL.md` }, cfg, tui);
+		chat.addChild(shell);
+		chat.addChild(script);
+		chat.addChild(skill("design"));
+		chat.addChild(agent());
+		chat.addChild(makeCompactTool("bash", { command: "test" }, cfg, tui));
+		chat.addChild(skill("test"));
+		chat.addChild(makeCompactTool("codemode", { code: "return 2" }, cfg, tui));
+		chat.addChild(agent());
+		chat.addChild(makeCompactTool("codemode", { code: "return 3" }, cfg, tui));
+		chat.addChild(skill("release"));
+		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("All clear.")], "stop"), false, mdTheme));
+		transcript.prepare(undefined);
+
+		const categories = "2× Bash · 3× Code Mode · 3× Skills · 2× Call Subagent";
+		const frame = (width: number) => {
+			const lines = plain(chat.render(width));
+			assert.deepEqual(lines.slice(2), ["", "  All clear."]);
+			assert.ok(visibleWidth(lines[1]) <= width, `${width} columns: ${lines[1]}`);
+			return lines[1];
+		};
+		assert.equal(frame(80), `  │ ▸ ${categories} · 2 running`);
+		script.updateResult({ content: [text("done")], details: { calls: [{ name: "bash", status: "ok" }] }, isError: false });
+		assert.equal(frame(80), `  │ ▸ ${categories} · 1 running`);
+		shell.updateResult({ content: [text("done")], details: {}, isError: false });
+		for (const width of [120, 80, 60]) assert.equal(frame(width), `  │ ✓ ${categories}`);
+		assert.equal(frame(38), "  │ ✓ 2× Bash · 3× Code Mode · 2 more");
+		assert.equal(frame(80), `  │ ✓ ${categories}`);
+		transcript.dispose();
+	});
+});
+
+test("mixed groups distinguish skill paths, subagent launches and status checks", () => {
+	withSlateTheme(() => {
+		const chat = new Container();
+		const tui = makeTui(chat);
+		const cfg = () => parseCompactConfig(true);
+		const transcript = makeTranscript(tui, cfg);
+		(transcript as unknown as { chat: Container }).chat = chat;
+		const skill = "skills/check/SKILL.md";
+		chat.addChild(makeCompactTool("read", { path: skill }, cfg, tui));
+		chat.addChild(makeCompactTool("subagent", { agent: "scout" }, cfg, tui));
+		chat.addChild(makeCompactTool("subagent_wait", {}, cfg, tui));
+		chat.addChild(makeCompactTool("read", { file_path: skill, offset: 10 }, cfg, tui));
+		chat.addChild(makeCompactTool("subagent_status", {}, cfg, tui));
+		chat.addChild(makeCompactTool("bash", { command: "exit 1" }, cfg, tui, { isError: true }));
+		const script = makeCompactTool("codemode", { code: "return 1" }, cfg, tui, { isPartial: true });
+		chat.addChild(script);
+		transcript.prepare(undefined);
+
+		const categories = "Skill · Call Subagent · 2× Other · Bash · Code Mode";
+		assert.equal(plain(chat.render(100))[1], `  │ ▸ ${categories} · 1 running · ✗ 1 failed`);
+		assert.equal(plain(chat.render(38))[1], "  │ ▸ 1 running · ✗ 1 failed");
+		script.updateResult({ content: [text("ok")], details: {}, isError: false });
+		assert.equal(plain(chat.render(100))[1], `  │ ${categories} · ✗ 1 failed`);
+		chat.handleMouse(makeMouseClick(6, 1, 100, 2));
+		assert.match(plain(chat.render(100))[1], /▾ 7 tool calls · 1 skill · ✗ 1 failed/);
 		transcript.dispose();
 	});
 });
@@ -646,10 +718,10 @@ test("compact keeps skill counts through running and failed calls without displa
 		chat.addChild(shell);
 		transcript.prepare(undefined);
 
-		assert.equal(plain(chat.render(80))[1], "  │ ▸ 3 tool calls · 1 running · 2 skills");
+		assert.equal(plain(chat.render(80))[1], "  │ ▸ 2× Skills · Bash · 1 running");
 		shell.updateResult({ content: [text("Command exited with code 1")], details: {}, isError: true });
-		assert.equal(plain(chat.render(80))[1], "  │ 3 tool calls · 2 skills · ✗ 1 failed");
-		assert.equal(plain(chat.render(32))[1], "  │ 3 tool calls · ✗ 1 failed");
+		assert.equal(plain(chat.render(80))[1], "  │ 2× Skills · Bash · ✗ 1 failed");
+		assert.equal(plain(chat.render(32))[1], "  │ 3 calls · ✗ 1 failed");
 		transcript.dispose();
 	});
 });
@@ -722,7 +794,7 @@ test("compact groups fold thoughts and preserve spacing around visible thoughts"
 		assert.equal(r2.render(100), EMPTY_LINES);
 		assert.equal(m1.render(100), EMPTY_LINES);
 		assert.equal(thStandalone.render(100), EMPTY_LINES);
-		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 3 tool calls · 1 file changed +1", "", "Done."]);
+		assert.deepEqual(collapsedLines.map(line => line.trim()), ["", "│ ✓ 2× Read · Edit · 1 file changed +1", "", "Done."]);
 
 		// Clicking collapsed Thought leader expands group showing header + leading Thought + reads + bridge Thought
 		const leaderRendered = plain(thLead.render(100));
@@ -771,14 +843,14 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		for (const c of [first, shell, plugin, answer]) chat.addChild(c);
 		transcript.prepare(undefined);
 		const rows = () => plain(chat.render(80)).map(line => line.trim());
-		assert.deepEqual(rows(), ["", "│ ▸ 3 tool calls · 2 running", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ ▸ Read · Bash · Other · 2 running", "", "Result ready"]);
 		plugin.updateResult({ content: [text("plugin done")], details: {}, isError: false });
-		assert.equal(rows()[1], "│ ▸ 3 tool calls · 1 running");
+		assert.equal(rows()[1], "│ ▸ Read · Bash · Other · 1 running");
 		shell.updateResult({ content: [text("bad option\nCommand exited with code 1")], details: {}, isError: true });
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ Read · Bash · Other · ✗ 1 failed", "", "Result ready"]);
 		assert.doesNotMatch(rows().join("\n"), /bad option|plugin done/);
 		Object.assign(tui.terminal, { rows: 14 });
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ Read · Bash · Other · ✗ 1 failed", "Result ready"]);
 		Object.assign(tui.terminal, { rows: 40 });
 
 		const rendered = chat.render(80);
@@ -787,7 +859,7 @@ test("compact defaults to a single live row, folds a failed shell call with coun
 		assert.match(expanded, /│ ▾ 3 tool calls · ✗ 1 failed[\s\S]*Read before\.ts[\s\S]*┃ ✗ Ran run --verbose[\s\S]*bad option[\s\S]*Call other[\s\S]*Result ready/);
 
 		chat.handleMouse(makeMouseClick(6, 1, 80, chat.render(80).length));
-		assert.deepEqual(rows(), ["", "│ 3 tool calls · ✗ 1 failed", "", "Result ready"]);
+		assert.deepEqual(rows(), ["", "│ Read · Bash · Other · ✗ 1 failed", "", "Result ready"]);
 		transcript.dispose();
 	});
 });
@@ -1003,7 +1075,7 @@ test("compact group summaries shrink cleanly across narrow widths without overfl
 				assert.ok(visibleWidth(line) <= width, `width ${width} overflow: ${stripTerminalSequences(line)}`);
 			}
 			if (width === 38) {
-				const editRow = plain(lines).find((l) => l.includes("5 tool calls")) ?? "";
+				const editRow = plain(lines).find((l) => l.includes("3× Edit · 2× Bash")) ?? "";
 				assert.match(editRow, /\+4 -2/, `diff counts preserved at 38 cols: ${editRow}`);
 			}
 		}
@@ -1088,13 +1160,13 @@ test("compact explore grouping distinguishes directories and search scopes from 
 		chat.addChild(makeCompactTool("ls", { path: "src" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("ls", { path: "test" }, () => cfg, tui));
 		chat.addChild(new AssistantMessageComponent(makeAssistantMessage([text("Intermediate result")]), false, mdTheme));
-		// ls + grep -> Explored 2 steps (NOT files)
+		// ls + grep -> keep both categories without treating a search scope as a file
 		chat.addChild(makeCompactTool("ls", { path: "docs" }, () => cfg, tui));
 		chat.addChild(makeCompactTool("grep", { pattern: "foo", path: "src" }, () => cfg, tui));
 		transcript.prepare(undefined);
 
 		const lines = plain(chat.render(100));
-		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "", "Intermediate result", "", "│ ✓ Explored 2 steps"]);
+		assert.deepEqual(lines.map(line => line.trim()), ["", "│ ✓ Listed 2 directories", "", "Intermediate result", "", "│ ✓ List · Search"]);
 		assert.ok(!lines.some((l) => l.includes("2 files")), lines.join("\n"));
 		transcript.dispose();
 	});
@@ -1679,7 +1751,7 @@ test("compact folds failed commands, codemode scripts, and thoughts with top-lev
 		transcript.prepare(undefined);
 
 		const rendered = chat.render(100);
-		assert.deepEqual(plain(rendered), ["", "  │ Ran 3 commands · ✗ 2 failed"]);
+		assert.deepEqual(plain(rendered), ["", "  │ 2× Bash · Code Mode · ✗ 2 failed"]);
 		assert.ok(rendered[1].includes(theme.fg("borderMuted", "│")), rendered[1]);
 		assert.ok(rendered[1].includes(theme.fg("error", "✗ 2 failed")), rendered[1]);
 		transcript.dispose();
@@ -1810,7 +1882,7 @@ test("compact expanded failed group keeps breathing room, exact click offsets, a
 		transcript.prepare(undefined);
 
 		let lines = plain(chat.render(100));
-		assert.deepEqual(lines, ["", "  │ 3 tool calls · 1 file changed +1 · ✗ 1 failed"]);
+		assert.deepEqual(lines, ["", "  │ Edit · Bash · Read · 1 file changed +1 · ✗ 1 failed"]);
 
 		chat.handleMouse(makeMouseClick(6, 1, 100, lines.length));
 		assert.equal(plain(chat.render(10))[1], "✗ 1 failed");
@@ -1833,7 +1905,7 @@ test("compact expanded failed group keeps breathing room, exact click offsets, a
 		const hdrRow = lines.findIndex(l => l.includes("│ ▾ 3 tool calls"));
 		chat.handleMouse(makeMouseClick(6, hdrRow, 100, lines.length));
 		lines = plain(chat.render(100));
-		assert.deepEqual(lines, ["", "  │ 3 tool calls · 1 file changed +1 · ✗ 1 failed"]);
+		assert.deepEqual(lines, ["", "  │ Edit · Bash · Read · 1 file changed +1 · ✗ 1 failed"]);
 		assert.equal((failBash as unknown as { expanded: boolean }).expanded, false);
 		assert.equal(failBash.render(100), EMPTY_LINES);
 		transcript.dispose();
@@ -2043,7 +2115,7 @@ test("compact breaks grouping for aborted exec tools while folding ordinary non-
 			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
 			assert.match(out, /┃ ✗/, `${tc.label}:\n${out}`);
 			assert.match(out, tc.expected, `${tc.label}:\n${out}`);
-			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /Read · |2 tool calls|1 failed/, `${tc.label}:\n${out}`);
 			transcript.dispose();
 		});
 	}
@@ -2062,7 +2134,7 @@ test("compact breaks grouping for aborted exec tools while folding ordinary non-
 		}));
 		transcript.prepare(undefined);
 
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ 2 tool calls · ✗ 1 failed"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ Read · Bash · ✗ 1 failed"]);
 		transcript.dispose();
 	});
 });
@@ -2204,7 +2276,7 @@ test("compact keeps Code Mode script aborts and retry cancellations ungrouped wh
 			const out = plain(chat.render(100)).join("\n");
 			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
 			assert.match(out, /Script aborted/, `${tc.label}:\n${out}`);
-			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /Read · |2 tool calls|1 failed/, `${tc.label}:\n${out}`);
 			transcript.dispose();
 		});
 	}
@@ -2232,7 +2304,7 @@ test("compact keeps Code Mode script aborts and retry cancellations ungrouped wh
 		));
 		transcript.prepare(undefined);
 
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ 2 tool calls · ✗ 1 failed"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ Read · Code Mode · ✗ 1 failed"]);
 		transcript.dispose();
 	});
 
@@ -2250,7 +2322,7 @@ test("compact keeps Code Mode script aborts and retry cancellations ungrouped wh
 		}));
 		transcript.prepare(undefined);
 
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ Read · Code Mode"]);
 		transcript.dispose();
 	});
 
@@ -2288,7 +2360,7 @@ test("compact keeps Code Mode script aborts and retry cancellations ungrouped wh
 		}));
 		transcript.prepare(undefined);
 
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ 2 tool calls · ✗ 1 failed"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ Read · Bash · ✗ 1 failed"]);
 		transcript.dispose();
 	});
 });
@@ -2378,7 +2450,7 @@ test("compact keeps truncated bash/powershell timeouts and unsaved codemode trun
 			const out = plain(chat.render(140)).join("\n");
 			assert.match(out, /Read a\.ts/, `${tc.label}:\n${out}`);
 			assert.match(out, tc.expected, `${tc.label}:\n${out}`);
-			assert.doesNotMatch(out, /2 tool calls|1 failed/, `${tc.label}:\n${out}`);
+			assert.doesNotMatch(out, /Read · |2 tool calls|1 failed/, `${tc.label}:\n${out}`);
 			transcript.dispose();
 		});
 	}
@@ -2402,7 +2474,7 @@ test("compact keeps truncated bash/powershell timeouts and unsaved codemode trun
 			}));
 			transcript.prepare(undefined);
 
-			assert.deepEqual(plain(chat.render(100)), ["", "  │ 2 tool calls · ✗ 1 failed"], tc.label);
+			assert.deepEqual(plain(chat.render(100)), ["", "  │ Read · Bash · ✗ 1 failed"], tc.label);
 			transcript.dispose();
 		});
 	}
@@ -2419,14 +2491,14 @@ test("compact updates grouping when a Code Mode result reports a bracketed save 
 		chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
 		chat.addChild(script);
 		transcript.prepare(undefined);
-		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+		assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ Read · Code Mode"]);
 
 		const output = codeModeTruncation("[ENOSPC] disk full");
 		script.updateResult({ content: [text(codeModeHeader), text(output)], details: {}, isError: false }, false);
 		const out = plain(chat.render(100)).join("\n");
 		assert.match(out, /Read a\.ts/);
 		assert.match(out, /Could not save full output · \[ENOSPC\] disk full[\s\S]*Output truncated by tool/);
-		assert.doesNotMatch(out, /2 tool calls/);
+		assert.doesNotMatch(out, /Read · Code Mode|2 tool calls/);
 		transcript.dispose();
 	});
 });
@@ -2451,7 +2523,7 @@ for (const { label, output } of [
 			chat.addChild(makeCompactTool("read", { path: "a.ts" }, cfg, tui));
 			chat.addChild(script);
 			transcript.prepare(undefined);
-			assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ 2 tool calls"]);
+			assert.deepEqual(plain(chat.render(100)), ["", "  │ ✓ Read · Code Mode"]);
 			transcript.dispose();
 		});
 	});
@@ -2572,7 +2644,7 @@ test("compact live preview updates preserve the previous summary and regroup on 
 			assert.equal(first.render(80), summary);
 		}
 		running.updateResult({ content: [text("done")], isError: false });
-		assert.match(plain(chat.render(80)).join(""), /3 tool calls/);
+		assert.match(plain(chat.render(80)).join(""), /2× Read · Bash/);
 		transcript.dispose();
 	});
 });
@@ -2614,17 +2686,17 @@ test("live compact groups follow streamingPreview changes without a transcript i
 		chat.addChild(running);
 		transcript.prepare(undefined);
 		const render = () => plain(chat.render(80)).join("\n");
-		assert.match(render(), /2 tool calls · 1 running/);
+		assert.match(render(), /Read · Bash · 1 running/);
 		cfg.streamingPreview = true;
 		running.updateResult({ content: [text("progress 42")], isError: false }, true);
 		assert.match(render(), /progress 42/);
 		cfg.streamingPreview = false;
-		assert.match(render(), /2 tool calls · 1 running/);
+		assert.match(render(), /Read · Bash · 1 running/);
 		assert.doesNotMatch(render(), /progress 42/);
 		cfg.streamingPreview = true;
 		assert.match(render(), /progress 42/);
 		running.updateResult({ content: [text("done")], isError: false });
-		assert.match(render(), /✓ 2 tool calls/);
+		assert.match(render(), /✓ Read · Bash/);
 		transcript.dispose();
 	});
 });

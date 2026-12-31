@@ -108,6 +108,15 @@ export default function (pi) {
     },
   });
   pi.registerTool({
+    name: "subagent",
+    label: "Subagent",
+    description: "Simulate a completed pi-subagents task offline",
+    parameters: Type.Object({ agent: Type.String(), task: Type.String() }),
+    async execute(_id, { agent }) {
+      return result(`${agent} approved the release`);
+    },
+  });
+  pi.registerTool({
     name: "pty_transcript",
     label: "PTY transcript",
     description: "Emit local third-party tool transcript output",

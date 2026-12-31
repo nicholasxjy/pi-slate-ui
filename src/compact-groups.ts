@@ -2,7 +2,7 @@ import { AssistantMessageComponent, ToolExecutionComponent, UserMessageComponent
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { type Component, type TerminalColorMode, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { hasPluginAlert } from "./tool-body.ts";
-import { codemodeUnsavedTruncationError, compactToolLabel, countDiffChanges, skillNameFromPath } from "./tools.ts";
+import { codemodeUnsavedTruncationError, compactToolCategory, compactToolLabel, countDiffChanges, skillNameFromPath } from "./tools.ts";
 
 export interface ExpandedGroupState {
 	ownedThoughts: Set<AssistantMessageComponent>;
@@ -298,7 +298,38 @@ function countLabel(count: number, noun: string): string {
 	return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
+function categoryLabels(tools: readonly ToolExecutionComponent[], skillPaths: ReadonlySet<string>): string[] {
+	const counts = new Map<string, number>();
+	for (const tool of tools) {
+		const name = toolInternals(tool).toolName ?? "";
+		if (name === "read" && skillPaths.size && skillPaths.has(rawToolPath(tool))) {
+			// Repeated reads of the same skill keep its original position and count once.
+			counts.set("Skill", skillPaths.size);
+			continue;
+		}
+		const category = compactToolCategory(name);
+		counts.set(category, (counts.get(category) ?? 0) + 1);
+	}
+	if (counts.size === 1 && counts.has("Other")) return [];
+	return Array.from(counts, ([name, n]) => n === 1 ? name : `${n}× ${name === "Skill" ? "Skills" : name}`);
+}
+
+// Only hide a suffix of whole categories. The remainder counts hidden categories.
+function fitCategoryLabels(labels: readonly string[], budget: number): string {
+	const full = labels.join(" · ");
+	if (visibleWidth(full) <= budget) return full;
+	let prefix = "";
+	let best = "";
+	for (let i = 0; i < labels.length - 1; i++) {
+		prefix += (i ? " · " : "") + labels[i];
+		const candidate = `${prefix} · ${labels.length - i - 1} more`;
+		if (visibleWidth(candidate) > budget) break;
+		best = candidate;
+	}
+	return best;
+}
+
+function summarizeGroup(tools: readonly ToolExecutionComponent[], expanded: boolean) {
 	const count = tools.length;
 	const calls = countLabel(count, "tool call");
 	let running = 0;
@@ -320,8 +351,10 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	}
 	let skills = skillPaths.size;
 	if (running) {
-		const label = count === 1 ? singleToolLabel(tools[0]) : `${calls} · ${running} running`;
-		return { primary: label, running, skills, failed, hasHardError, changes: "", added: 0, removed: 0 };
+		const primary = count === 1 ? singleToolLabel(tools[0]) : `${calls} · ${running} running`;
+		const labels = !expanded && count > 1 ? categoryLabels(tools, skillPaths) : [];
+		const categories = labels.length > 1 ? labels : undefined;
+		return { primary, categories, running, skills, failed, hasHardError, changes: "", added: 0, removed: 0 };
 	}
 
 	const changed = new Set<string>();
@@ -352,6 +385,7 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 	const allIn = (names: Set<string>) => tools.every(t => names.has(toolInternals(t).toolName ?? ""));
 	const files = countLabel(changed.size || edits, "file");
 	let primary = calls;
+	let categories: string[] | undefined;
 	if (count === 1) primary = singleToolLabel(tools[0]);
 	else if (edits === count) primary = `${all("write") ? "Wrote" : "Edited"} ${files}`;
 	else if (all("read")) {
@@ -366,10 +400,15 @@ function summarizeGroup(tools: readonly ToolExecutionComponent[]) {
 		const times = paths.size === 1 ? ` (${count}×)` : "";
 		primary = `Listed ${paths.size} ${paths.size === 1 ? "directory" : "directories"}${times}`;
 	} else if (allIn(SEARCH_TOOLS)) primary = `Searched ${count} times`;
-	else if (allIn(EXPLORE_TOOLS)) primary = `Explored ${count} steps`;
-	else if (allIn(EXEC_TOOLS)) primary = `Ran ${count} ${all("codemode") ? "Code Mode scripts" : "commands"}`;
+	else if (expanded && allIn(EXPLORE_TOOLS)) primary = `Explored ${count} steps`;
+	else if (allIn(EXEC_TOOLS) && (expanded || all(toolInternals(tools[0]).toolName ?? ""))) {
+		primary = `Ran ${count} ${all("codemode") ? "Code Mode scripts" : "commands"}`;
+	} else if (!expanded) {
+		categories = categoryLabels(tools, skillPaths);
+		skills = 0;
+	}
 	const changes = edits && edits < count ? ` · ${files} changed` : "";
-	return { primary, running, skills, failed, hasHardError, changes, added, removed };
+	return { primary, categories, running, skills, failed, hasHardError, changes, added, removed };
 }
 
 function singleToolLabel(tool: ToolExecutionComponent): string {
@@ -386,7 +425,7 @@ export function formatCompactGroupRow(
 	if (width < 1) return "";
 	const prefix = width >= 12 ? `  ${theme.fg("borderMuted", "│")} ` : "";
 	const room = width - (prefix ? 4 : 0);
-	const { primary, running, skills, failed, hasHardError, changes, added, removed } = summarizeGroup(group.tools);
+	const { primary, categories, running, skills, failed, hasHardError, changes, added, removed } = summarizeGroup(group.tools, expanded);
 	const failColor: ThemeColor = hasHardError ? "error" : "warning";
 	const glyph = expanded
 		? theme.fg("dim", "▾ ")
@@ -396,14 +435,29 @@ export function formatCompactGroupRow(
 				? ""
 				: theme.fg("dim", "✓ ");
 	const primaryColor: ThemeColor = running ? "toolOutput" : expanded ? "muted" : "dim";
-	const primaryStyled = theme.fg(primaryColor, primary);
 	const detailStyled = changes ? theme.fg("dim", changes) : "";
-	const diffStyled = (added ? theme.fg(expanded ? "toolDiffAdded" : "muted", ` +${added}`) : "") +
-		(removed ? theme.fg(expanded ? "toolDiffRemoved" : "muted", ` -${removed}`) : "");
+	const diffStyled = (added ? ` ${theme.fg(expanded ? "toolDiffAdded" : "muted", `+${added}`)}` : "") +
+		(removed ? ` ${theme.fg(expanded ? "toolDiffRemoved" : "muted", `-${removed}`)}` : "");
 	const skillStyled = skills ? theme.fg("dim", ` · ${countLabel(skills, "skill")}`) : "";
 	const failure = failed ? theme.style(theme.fg(failColor, `✗ ${failed} failed`), { bold: true }) : "";
 	const failStyled = failure ? theme.fg("dim", " · ") + failure : "";
-	const label = glyph + primaryStyled;
+	if (categories?.length) {
+		// Keep settled labels in place as the running count changes and disappears.
+		const status = running ? theme.fg("dim", " · ") + theme.fg("toolOutput", `${running} running`) : "";
+		const budget = room - visibleWidth(glyph + diffStyled + failStyled);
+		const text = fitCategoryLabels(categories, budget - visibleWidth(status));
+		if (text) {
+			const detail = changes && visibleWidth(text + detailStyled) <= budget ? detailStyled : "";
+			return prefix + glyph + theme.fg("dim", text) + status + detail + diffStyled + failStyled;
+		}
+		const short = running ? `${running} running` : `${group.tools.length} calls`;
+		if (visibleWidth(short) <= budget) return prefix + glyph + theme.fg(primaryColor, short) + diffStyled + failStyled;
+		const totals = glyph + diffStyled.trimStart() + failStyled;
+		if (diffStyled && visibleWidth(totals) <= room) return prefix + totals;
+		if (failure && visibleWidth(failure) <= room) return prefix + failure;
+		if (!failure) return prefix + truncateToWidth(glyph + theme.fg(primaryColor, short), room, "…");
+	}
+	const label = glyph + theme.fg(primaryColor, primary);
 	const full = label + detailStyled + diffStyled + skillStyled + failStyled;
 	if (visibleWidth(full) <= room) return prefix + full;
 	if (running && group.tools.length > 1) {

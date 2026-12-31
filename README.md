@@ -82,8 +82,10 @@ You can also customize individual settings. Each field is optional and the examp
 
 In fullscreen, compact mode places the tool summary directly below the prompt. A blank line separates the reply from the prompt or summary unless the terminal is shorter than 18 rows. Turns always have a blank line between them. The activity timer shares the editor’s top rule, so the editor stays in place when a turn starts or finishes. Regular mode keeps individual short rows to preserve terminal scrollback.
 
-Consecutive tool and plugin calls share a row. Running titles stand out above previews and completed summaries. If a command or Code Mode script fails while other calls are still running, the group shows both counts, for example `│ ▸ 1 running · ✗ 1 failed`. The failure count stays bold. Change totals keep their signs and use neutral ink until you expand the group.
+Consecutive tool and plugin calls share a row. A mixed group can look like `│ ✓ 2× Bash · 3× Code Mode · 3× Skills · 2× Call Subagent`. Categories stay in first-use order. A single call needs no multiplier. At 38 columns the same row reads `│ ✓ 2× Bash · 3× Code Mode · 2 more`. Click to see the two remaining categories and every step in execution order.
 
+- Each Code Mode script counts once regardless of its internal calls. Only `subagent` launches count as Call Subagent. MCP calls and unrecognized plugins use the MCP and Other categories in mixed groups.
+- Running and failed counts take priority when space is tight, as in `│ ▸ 1 running · ✗ 1 failed`. The failure count stays bold. Change totals keep their signs and use neutral ink until you expand the group.
 - Groups count reads of `<name>/SKILL.md` separately from ordinary files, as in `Read 2 skills` or `Read 3 files · 1 skill`. Repeated reads of the same path count as one skill.
 - Click a group to see the steps, then click a step for details. Click the `▾` header to close the group. `Ctrl+O` expands or collapses tool output, plugin records and the elapsed time for completed turns.
 - Finished thinking folds into adjacent steps or stays hidden alongside the reply. Use `Ctrl+E` to inspect the latest thought or `Ctrl+T` to toggle thinking. Fullscreen prompts preview up to two wrapped lines. The timestamp appears only when it fits on the first line.

@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from miniterm import MiniTerm, assert_cells
+from miniterm import MiniTerm, assert_cells, display_width
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
@@ -142,7 +142,7 @@ class PiTerminal:
             extensions.insert(0, "-ne")
         tools = ["read", "bash", "codemode"]
         if self.compact_tools:
-            tools.extend(["ls", "grep", "edit"])
+            tools.extend(["ls", "grep", "edit", "subagent"])
         if fixture and (self.plugin_transcript or self.render_hooks):
             extensions += ["-e", str(HERE / "plugin-transcript.mjs")]
             tools.extend(["spindle_dial", "spindle_stamp", "spindle_plain"] if self.render_hooks else ["pty_transcript"])
@@ -2334,13 +2334,55 @@ def executable(name):
 def configure_compact_mode(term):
     settings_path = term.root / "agent" / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    for step in ("build", "test", "deploy"):
+        skill = term.root / "agent" / "skills" / step / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: {step}\ndescription: Release checklist for {step}\n---\n\nVerify {step}.\n", encoding="utf-8")
     settings["compact"] = True
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
 
+def verify_compact_categories(term):
+    prompt = "请核对发布清单"
+    answer = "发布检查通过，可以部署。"
+    full = "│ ✓ 2× Bash · 3× Code Mode · 3× Skills · 2× Call Subagent"
+    short = "│ ✓ 2× Bash · 3× Code Mode · 2 more"
+    wait_for_welcome(term)
+    term.type(prompt)
+    term.key("Enter")
+    term.wait("release checks finished", lambda s: answer in s)
+    for palette in ("dark", "light"):
+        if palette == "light":
+            term.type("/ui-theme light")
+            term.key("Enter")
+        band = theme_color(palette, "userMessageBg", background=True)
+        term.wait(f"{palette} prompt band", lambda _: band in term.screen(styled=True))
+        for width in (120, 80, 60, NARROW):
+            term.resize(width, 24)
+            screen = term.wait(f"{palette} mixed categories at {width}", lambda s: empty_composer(s, width) and answer in s)
+            expected = short if width == NARROW else full
+            lines = screen.splitlines()
+            row = next(i for i, line in enumerate(lines) if prompt in line)
+            assert lines[row + 1:row + 4] == [f"  {expected}", "", f"  {answer}"], screen
+            assert screen.count("│") == 1 and "Worked for" not in screen, screen
+            assert all(display_width(line) <= width for line in lines), screen
+
+    # The narrow remainder is part of the same clickable row as the visible categories.
+    term.click(lines[row + 1].index("2 more") + 2, row + 2)
+    header = "│ ▾ 10 tool calls · 3 skills"
+    expanded = term.wait("expand hidden categories", lambda s: header in s and answer in s)
+    for label, count in (("Ran Check", 2), ("Code Mode · Check", 3), ("Skill", 3), ("Call subagent", 2)):
+        assert expanded.count(f"│ ✓ {label}") == count, expanded
+    term.click(expanded.splitlines()[row + 1].index("10 tool calls") + 2, row + 2)
+    term.wait("collapse mixed categories", lambda s: short in s and s.count("│") == 1 and answer in s)
+    term.resize(120, HEIGHT)
+    term.wait("restore hidden categories", lambda s: full in s and answer in s and empty_composer(s, 120))
+    print("PASS compact Bash, Code Mode, Skills and Call Subagent categories, narrow mouse expansion and both palettes", flush=True)
+
+
 def verify_compact_grouping(term):
-    collapsed = "│ 9 tool calls"
-    summary = f"{collapsed} · 2 files changed +3 -2 · 1 skill · ✗ 1 failed"
+    collapsed = "│ List · 3× Read · Search · 2× Edit · Bash · Skill"
+    summary = f"{collapsed} · 2 files changed +3 -2 · ✗ 1 failed"
 
     def has_failed_bash_output(screen_text):
         lines = [line.rstrip("│┃ ").strip() for line in screen_text.splitlines()]
@@ -2364,9 +2406,9 @@ def verify_compact_grouping(term):
     assert "Read 2 files" not in screen, screen
     assert "cg-thought-marker" not in screen, screen
 
-    # Click the 9 tool calls group row -> expands header + folded Thought + tools including failed bash
+    # Click the category row -> expands header + folded Thought + tools including failed bash
     row, line = next((i, l) for i, l in enumerate(screen.splitlines(), 1) if collapsed in l)
-    term.click(line.index("9 tool calls") + 2, row)
+    term.click(line.index(collapsed) + 4, row)
     expanded = term.wait(
         "compact group expanded by mouse click",
         lambda s: "│ ▾ 9 tool calls" in s and "◇ Thought" in s and "│ ✓ List ." in s and "│ ✓ Read sample.txt" in s and has_failed_bash_output(s),
@@ -2387,10 +2429,10 @@ def verify_compact_grouping(term):
         lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s and "pty-read-output" not in s and "cg-oops" not in s and "Command exited with code 2" not in s,
     )
 
-    # Click 9 tool calls -> expand Edit sample.txt -> verify ▾ header stays -> collapse all
+    # Click the categories -> expand Edit sample.txt -> verify ▾ header stays -> collapse all
     screen_now = term.screen()
     r_ed, l_ed = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if collapsed in l)
-    term.click(l_ed.index("9 tool calls") + 2, r_ed)
+    term.click(l_ed.index(collapsed) + 4, r_ed)
     ed_expanded = term.wait(
         "edited group expanded by mouse click",
         lambda s: "│ ▾ 9 tool calls" in s and "│ ✓ Edit sample.txt" in s and "│ ✓ Edit nested.txt" in s,
@@ -2412,7 +2454,7 @@ def verify_compact_grouping(term):
     term.key("C-e")
     indep_exp = term.wait("independent thought expanded", lambda s: "cg-thought-marker" in s)
     r_exp_i, l_exp_i = next((i, l) for i, l in enumerate(indep_exp.splitlines(), 1) if collapsed in l)
-    term.click(l_exp_i.index("9 tool calls") + 2, r_exp_i)
+    term.click(l_exp_i.index(collapsed) + 4, r_exp_i)
     indep_grp = term.wait("group expanded below independent thought", lambda s: "│ ▾ 9 tool calls" in s and "cg-thought-marker" in s)
     indep_lines = indep_grp.splitlines()
     assert next(i for i, l in enumerate(indep_lines) if "cg-thought-marker" in l) < next(i for i, l in enumerate(indep_lines) if "│ ▾ 9 tool calls" in l), indep_grp
@@ -2426,7 +2468,7 @@ def verify_compact_grouping(term):
     # Fix 3: manual group expand followed by global Ctrl+O breaks ALL groups including manually expanded ones
     screen_now = term.screen()
     r_ed_g, l_ed_g = next((i, l) for i, l in enumerate(screen_now.splitlines(), 1) if collapsed in l)
-    term.click(l_ed_g.index("9 tool calls") + 2, r_ed_g)
+    term.click(l_ed_g.index(collapsed) + 4, r_ed_g)
     term.wait("edited group manually expanded before Ctrl+O", lambda s: "│ ▾ 9 tool calls" in s)
     term.key("C-o")
     ctrl_o_exp = term.wait("Ctrl+O global expand breaks all groups", lambda s: "Tool output: expanded" in s and "│ ▾ 9 tool calls" not in s)
@@ -2434,12 +2476,14 @@ def verify_compact_grouping(term):
     term.key("C-o")
     term.wait("Ctrl+O global collapse restores groups", lambda s: summary in s)
 
-    # Narrow 80x24 breakpoint keeps groups readable without overflow and preserves failure count
-    term.resize(80, 24)
-    narrow = term.wait("compact 80x24 resize", lambda s: summary in s and "PTY compact grouping finished" in s)
-    assert all(len(line) <= 80 for line in narrow.splitlines())
+    # Drop change details and then categories before losing diff totals or the failure count.
+    for width, label in ((80, collapsed), (60, "│ List · 3× Read · Search · 3 more"), (NARROW, "│ List · 5 more")):
+        term.resize(width, 24)
+        narrow = term.wait(f"compact failure at {width}", lambda s: empty_composer(s, width) and "PTY compact grouping finished" in s)
+        assert f"{label} +3 -2 · ✗ 1 failed" in narrow, narrow
+        assert all(display_width(line) <= width for line in narrow.splitlines()), narrow
     term.resize(WIDE, HEIGHT)
-    term.wait("compact wide restore", lambda s: summary in s)
+    term.wait("compact wide restore", lambda s: summary in s and empty_composer(s, WIDE))
 
     # Switch light theme and verify group survives cleanly
     term.type("/ui-theme light")
@@ -2460,10 +2504,10 @@ def verify_compact_grouping(term):
     reloaded = term.wait("compact after reload", lambda s: "Reloaded" in s and collapsed in s and "PTY compact grouping finished" in s)
     assert reloaded.count(summary) == 1, reloaded
     r_exp, l_exp = next((i, l) for i, l in enumerate(reloaded.splitlines(), 1) if collapsed in l)
-    term.click(l_exp.index("9 tool calls") + 2, r_exp)
+    term.click(l_exp.index(collapsed) + 4, r_exp)
     term.wait("compact click works after reload", lambda s: "│ ▾ 9 tool calls" in s and has_failed_bash_output(s))
     time.sleep(0.65)
-    term.click(l_exp.index("9 tool calls") + 2, r_exp)
+    term.click(l_exp.index(collapsed) + 4, r_exp)
     term.wait("compact collapses after reload", lambda s: collapsed in s and "│ ▾ 9 tool calls" not in s and "cg-oops" not in s and "Command exited with code 2" not in s)
 
     # Fix 1: clicking a historical group must NOT redirect Ctrl+E away from latest Thought
@@ -2477,7 +2521,7 @@ def verify_compact_grouping(term):
     term.wait("second Ctrl+E collapses latest thought", lambda s: "Analyzing configuration" not in s)
     hist_screen = term.screen()
     r_hist, l_hist = next((i, l) for i, l in enumerate(hist_screen.splitlines(), 1) if collapsed in l)
-    col_hist = l_hist.index("9 tool calls") + 2
+    col_hist = l_hist.index(collapsed) + 4
     time.sleep(0.65)
     term.click(col_hist, r_hist)
     term.wait("historical group expanded", lambda s: "│ ▾ 9 tool calls" in s)
@@ -2491,8 +2535,9 @@ def verify_compact_grouping(term):
     term.wait("latest thought collapsed again", lambda s: "Analyzing configuration" not in s)
     term.type("PTY exercise plugin transcript")
     term.key("Enter")
+    plugin_summary = "│ ✓ Bash · 2× Other"
     plugins = term.wait("native plugin calls fold alongside shell", lambda s: (
-        "│ ✓ 3 tool calls" in s and s.count("PTY fixture finished") >= 2
+        plugin_summary in s and s.count("PTY fixture finished") >= 2
     ))
     assert "pty-tool-plain" not in plugins and "PTY transcript padded" not in plugins, plugins
     term.key("C-o")
@@ -2500,7 +2545,7 @@ def verify_compact_grouping(term):
         "pty-tool-padded-expanded" in s and "pty-tool-plain-expanded" in s
     ))
     term.key("C-o")
-    term.wait("plugin group restored", lambda s: "│ ✓ 3 tool calls" in s and "pty-tool-plain" not in s)
+    term.wait("plugin group restored", lambda s: plugin_summary in s and "pty-tool-plain" not in s)
 
     term.type("/pty-transcript")
     term.key("Enter")
@@ -2519,10 +2564,16 @@ def verify_compact_grouping(term):
     term.key("Enter")
     term.wait("compact session listed", lambda s: "Resume Session" in s and SESSION_NAME in s)
     term.key("Enter")
-    restored = term.wait("compact session restored", lambda s: "Resumed session" in s and "│ ✓ 3 tool calls" in s)
-    assert restored.count("│ ✓ 3 tool calls") == 1 and "pty-tool-plain" not in restored, restored
+    restored = term.wait("compact session restored", lambda s: "Resumed session" in s and plugin_summary in s)
+    assert restored.count(plugin_summary) == 1 and "pty-tool-plain" not in restored, restored
     assert restored.count("pty-entry-plain-start") == 1 and "pty-entry-plain-end" not in restored, restored
     print("PASS compact mixed tools, native plugins, thinking, mouse, error, theme, toggle, reload and resume", flush=True)
+
+
+def verify_compact(pi, tmux):
+    for verify_scenario in (verify_compact_categories, verify_compact_grouping):
+        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True, skill=True) as term:
+            verify_scenario(term)
 
 
 def main():
@@ -2557,8 +2608,7 @@ def main():
         verify_titles(pi, tmux)
         return
     if args.scenario == "compact":
-        with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True, skill=True) as term:
-            verify_compact_grouping(term)
+        verify_compact(pi, tmux)
         return
     if args.scenario == "skill":
         with terminal(pi, tmux, None, mode="regular", package=PROJECT, skill=True) as term:
@@ -2603,8 +2653,7 @@ def main():
         verify_reasoning(term)
     with terminal(pi, tmux, EXTENSION, reasoning=True, mode="regular") as term:
         verify_regular_reasoning(term)
-    with terminal(pi, tmux, EXTENSION, prepare=configure_compact_mode, compact_tools=True, plugin_transcript=True, skill=True) as term:
-        verify_compact_grouping(term)
+    verify_compact(pi, tmux)
 
 
 if __name__ == "__main__":

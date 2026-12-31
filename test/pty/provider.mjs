@@ -93,6 +93,25 @@ const compactGroupCalls = [
   { ...skillRead, id: "pty-cg-skill" },
 ];
 
+const releaseChecks = [
+  ...["sample.txt", "nested.txt"].map(file => ({
+    type: "toolCall", id: `pty-shell-${file}`, name: "bash",
+    arguments: { command: `# Summary: Check ${file}\ntest -s ${file}` },
+  })),
+  ...["build", "test", "deploy"].map(step => ({
+    type: "toolCall", id: `pty-code-${step}`, name: "codemode",
+    arguments: { code: `// Summary: Check ${step}\nreturn "${step} ready";` },
+  })),
+  ...["build", "test", "deploy"].map(step => ({
+    type: "toolCall", id: `pty-skill-${step}`, name: "read",
+    arguments: { path: resolve(`../agent/skills/${step}/SKILL.md`) },
+  })),
+  ...["reviewer", "tester"].map(agent => ({
+    type: "toolCall", id: `pty-subagent-${agent}`, name: "subagent",
+    arguments: { agent, task: "Check release readiness" },
+  })),
+];
+
 const errorTurnCalls = [
   {
     type: "toolCall",
@@ -530,6 +549,7 @@ export default function (pi) {
         [transcriptPrompt, transcriptCalls],
         [errorTurnPrompt, errorTurnCalls],
         [compactGroupPrompt, compactGroupCalls],
+        ["请核对发布清单", releaseChecks],
         ...shellWaveFixtures,
         [dialPrompt, dialSuccessCalls],
         [dialFailurePrompt, dialFailureCalls],
@@ -568,9 +588,11 @@ export default function (pi) {
               ? errorTurnMarkdown
               : finished && activeCalls === compactGroupCalls
                 ? "PTY compact grouping finished"
-                : finished
-                  ? "PTY fixture finished"
-                  : `Unexpected fixture input: ${userText}`;
+                : finished && activeCalls === releaseChecks
+                  ? "发布检查通过，可以部署。"
+                  : finished
+                    ? "PTY fixture finished"
+                    : `Unexpected fixture input: ${userText}`;
       const message = {
         role: "assistant",
         content: [],
